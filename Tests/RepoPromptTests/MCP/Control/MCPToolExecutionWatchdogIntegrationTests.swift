@@ -1868,9 +1868,22 @@ import XCTest
                     try await clock.waitForSleeperCount(2)
                     try await clock.advanceNext(expected: MCPTimeoutPolicy.boundedToolCancellationCleanupGrace)
 
-                    await Self.assertSocketClosed(first)
-                    await Self.assertSocketClosed(second)
-                    await Self.assertSocketClosed(queuedBeyondCapacity)
+                    let didCloseSocket = await Self.waitUntil(timeout: .seconds(2)) {
+                        endpoint.client.isClosedForTesting()
+                    }
+                    XCTAssertTrue(
+                        didCloseSocket,
+                        "Force-disconnect must close the underlying client socket even when a queued call receives a terminal result"
+                    )
+                    if !didCloseSocket {
+                        endpoint.client.close()
+                    }
+                    await Self.assertSocketClosed(first, request: "first active read")
+                    await Self.assertSocketClosed(second, request: "second active read")
+                    await Self.assertSocketClosedOrTerminal(
+                        queuedBeyondCapacity,
+                        request: "capacity waiter"
+                    )
                     let enteredCount = await operationGate.enteredCount()
                     let isTerminal = await manager.debugIsExecutionWatchdogTerminal(connectionID: endpoint.connectionID)
                     XCTAssertEqual(enteredCount, MCPToolAdmissionPolicy.smallReadPerWindowLimit)
@@ -2376,14 +2389,39 @@ import XCTest
             return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
 
-        private static func assertSocketClosed(_ task: Task<PersistentMCPTestRPCResponse, Error>) async {
+        private static func assertSocketClosed(
+            _ task: Task<PersistentMCPTestRPCResponse, Error>,
+            request: String = "request"
+        ) async {
             do {
                 _ = try await task.value
-                XCTFail("Expected socket closure")
+                XCTFail("Expected socket closure for \(request)")
             } catch PersistentMCPTestSocketClient.ClientError.closed {
                 // Expected.
             } catch {
-                XCTFail("Expected socket closure, got \(error)")
+                XCTFail("Expected socket closure for \(request), got \(error)")
+            }
+        }
+
+        private static func assertSocketClosedOrTerminal(
+            _ task: Task<PersistentMCPTestRPCResponse, Error>,
+            request: String
+        ) async {
+            do {
+                let response = try await task.value
+                do {
+                    let text = try toolResultText(response)
+                    XCTAssertTrue(
+                        text.hasPrefix("tool_execution_connection_terminal:"),
+                        "Expected socket closure or terminal admission result for \(request), got \(text)"
+                    )
+                } catch {
+                    XCTFail("Expected socket closure or terminal admission result for \(request), got \(error)")
+                }
+            } catch PersistentMCPTestSocketClient.ClientError.closed {
+                // Expected.
+            } catch {
+                XCTFail("Expected socket closure or terminal admission result for \(request), got \(error)")
             }
         }
     }
