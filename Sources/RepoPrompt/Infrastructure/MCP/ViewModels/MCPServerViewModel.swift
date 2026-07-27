@@ -1024,10 +1024,18 @@ final class MCPServerViewModel: ObservableObject {
         }
     }
 
+    @Published private(set) var windowToolRegistrationFailureDescription: String?
     private var windowToolsRequested = false
+    var windowToolsAreRequested: Bool {
+        windowToolsRequested
+    }
+
     private var toolRegistrationIntentGeneration: UInt64 = 0
     private var windowToolTransitionTail: Task<Bool, Never>?
     private var activeWindowToolRegistrationHandle: MCPDomainToolRegistrationHandle?
+    #if DEBUG
+        private var afterWindowToolRegistrationBeforeRetentionForTesting: (@MainActor @Sendable () async -> Void)?
+    #endif
 
     /// Controls whether the approval overlay is visible
     @Published var isApprovalOverlayVisible: Bool = false
@@ -2414,6 +2422,23 @@ final class MCPServerViewModel: ObservableObject {
         func test_clearActiveToolSlot() {
             clearActiveToolSlot()
         }
+
+        @MainActor
+        func setServiceForTesting(_ service: MCPService) {
+            self.service = service
+        }
+
+        @MainActor
+        func setAfterWindowToolRegistrationBeforeRetentionForTesting(
+            _ handler: (@MainActor @Sendable () async -> Void)?
+        ) {
+            afterWindowToolRegistrationBeforeRetentionForTesting = handler
+        }
+
+        @MainActor
+        func windowToolRegistrationIntentGenerationForTesting() -> UInt64 {
+            toolRegistrationIntentGeneration
+        }
     #endif
 
     // ---------------------------------------------------------------------
@@ -2674,6 +2699,7 @@ final class MCPServerViewModel: ObservableObject {
         toolRegistrationIntentGeneration &+= 1
         let intentGeneration = toolRegistrationIntentGeneration
         windowToolsRequested = enabled
+        windowToolRegistrationFailureDescription = nil
         if !enabled {
             windowToolsEnabled = false
         }
@@ -2706,14 +2732,29 @@ final class MCPServerViewModel: ObservableObject {
         }
 
         guard enabled else {
+            // Registration teardown is generation-fenced. Without a retained handle this view model
+            // has no authority to remove a registration owned outside its transition lifecycle.
             if let handle = activeWindowToolRegistrationHandle {
                 await unregisterWindowToolRegistration(handle)
-            } else {
-                await ServiceRegistry.unregister(windowToolCatalogService)
             }
             await service.leave(windowID: windowID)
             await service.refreshState()
             return intentGeneration == toolRegistrationIntentGeneration && !windowToolsRequested
+        }
+
+        do {
+            try await AppGlobalMCPServiceComposition.shared.ensureRegistered()
+        } catch {
+            recordWindowToolRegistrationFailure(
+                phase: "application_catalog",
+                error: error,
+                intentGeneration: intentGeneration
+            )
+            return false
+        }
+
+        guard intentGeneration == toolRegistrationIntentGeneration, windowToolsRequested else {
+            return false
         }
 
         if invalidateCatalogBeforeUpdate {
@@ -2733,15 +2774,18 @@ final class MCPServerViewModel: ObservableObject {
 
         do {
             let registration = try await ServiceRegistry.register(windowToolCatalogService)
+            #if DEBUG
+                await afterWindowToolRegistrationBeforeRetentionForTesting?()
+            #endif
+            // Retain every successful generation before checking for supersession. A queued disable
+            // can then reclaim it by exact handle, while stale handles remain registry-fenced.
+            activeWindowToolRegistrationHandle = registration.handle
             guard intentGeneration == toolRegistrationIntentGeneration else {
                 if !windowToolsRequested {
-                    await ServiceRegistry.unregister(registration.handle)
+                    await unregisterWindowToolRegistration(registration.handle)
                 }
                 return false
             }
-
-            activeWindowToolRegistrationHandle = registration.handle
-            windowToolsEnabled = true
             do {
                 try await service.join(windowID: windowID)
                 guard intentGeneration == toolRegistrationIntentGeneration else {
@@ -2753,6 +2797,8 @@ final class MCPServerViewModel: ObservableObject {
                     return false
                 }
 
+                windowToolsEnabled = true
+                windowToolRegistrationFailureDescription = nil
                 await service.refreshState()
                 guard intentGeneration == toolRegistrationIntentGeneration else {
                     if !windowToolsRequested {
@@ -2765,23 +2811,39 @@ final class MCPServerViewModel: ObservableObject {
                 return true
             } catch {
                 if intentGeneration == toolRegistrationIntentGeneration {
-                    windowToolsRequested = false
                     windowToolsEnabled = false
                     await unregisterWindowToolRegistration(registration.handle)
+                    recordWindowToolRegistrationFailure(
+                        phase: "transport_join",
+                        error: error,
+                        intentGeneration: intentGeneration
+                    )
                 } else if !windowToolsRequested {
                     await unregisterWindowToolRegistration(registration.handle)
                 }
-                logger.error("Failed to join MCP after catalog registration: \(String(reflecting: error))")
                 return false
             }
         } catch {
-            if intentGeneration == toolRegistrationIntentGeneration {
-                windowToolsRequested = false
-                windowToolsEnabled = false
-            }
-            logger.error("Failed to register MCP window catalog: \(String(reflecting: error))")
+            recordWindowToolRegistrationFailure(
+                phase: "window_catalog",
+                error: error,
+                intentGeneration: intentGeneration
+            )
             return false
         }
+    }
+
+    @MainActor
+    private func recordWindowToolRegistrationFailure(
+        phase: String,
+        error: Error,
+        intentGeneration: UInt64
+    ) {
+        guard intentGeneration == toolRegistrationIntentGeneration, windowToolsRequested else { return }
+        windowToolsEnabled = false
+        let description = "\(phase): \(String(reflecting: error))"
+        windowToolRegistrationFailureDescription = description
+        logger.error("MCP window registration failed window=\(windowID) phase=\(phase) error=\(String(reflecting: error))")
     }
 
     @MainActor
@@ -2796,7 +2858,10 @@ final class MCPServerViewModel: ObservableObject {
 
     @MainActor
     private func refreshRegisteredWindowToolCatalog() async {
-        guard windowToolsRequested else { return }
+        // Global availability publication can occur while the initial window enable
+        // is awaiting process registration. Only rebuild an already-active window;
+        // otherwise this callback would supersede the in-flight enable intent.
+        guard windowToolsRequested, windowToolsEnabled else { return }
         _ = await setWindowToolsEnabled(true)
     }
 
