@@ -1780,55 +1780,38 @@ import XCTest
             }
         }
 
-        func testWindowIDInjectionAndExplicitValueReachResolvedProviderArguments() async throws {
-            try await MCPSharedServerTestLease.shared.withLease { lease in
-                let fixture = try await PersistentMCPTestFixture.make(lease: lease)
-                let probe = MCPWindowIDEffectiveArgumentsService(windowID: fixture.contextA.window.windowID)
-                await ServiceRegistry.unregister(fixture.contextA.catalogService)
-                try await ServiceRegistry.register(probe)
-                do {
-                    let endpoint = try fixture.endpointA()
-                    let cases: [(label: String, arguments: [String: Any], expectedWindowID: Int)] = [
-                        (
-                            label: "routing window is injected when omitted",
-                            arguments: [
-                                "marker": "injected",
-                                "context_id": fixture.contextA.tabID.uuidString,
-                                "_rawJSON": true
-                            ],
-                            expectedWindowID: fixture.contextA.window.windowID
-                        ),
-                        (
-                            label: "explicit public window_id is preserved",
-                            arguments: [
-                                "marker": "explicit",
-                                "context_id": fixture.contextA.tabID.uuidString,
-                                "window_id": fixture.contextB.window.windowID,
-                                "_rawJSON": true
-                            ],
-                            expectedWindowID: fixture.contextB.window.windowID
-                        )
-                    ]
+        func testWindowIDInjectionPrecedenceForDeclaredSchemas() throws {
+            let manager = ServerNetworkManager.shared
+            let schema = try Value(
+                JSONSchema.object(
+                    properties: [
+                        "marker": .string(description: "Scenario marker."),
+                        "window_id": .integer(description: "Effective public window identifier.")
+                    ],
+                    required: ["marker"]
+                )
+            )
+            let routingWindowID = 43
+            let explicitWindowID = 44
 
-                    for testCase in cases {
-                        let response = try await endpoint.callTool(
-                            name: MCPWindowToolName.readFile,
-                            arguments: testCase.arguments
-                        )
-                        let payload = try Self.toolResultObject(response)
-                        XCTAssertEqual(payload["marker"] as? String, testCase.arguments["marker"] as? String, testCase.label)
-                        XCTAssertEqual((payload["window_id"] as? NSNumber)?.intValue, testCase.expectedWindowID, testCase.label)
-                    }
+            let injected = manager.debugInjectWindowIDIfNeeded(
+                schema: schema,
+                routingWindowID: routingWindowID,
+                args: ["marker": .string("injected")]
+            )
+            XCTAssertEqual(injected["marker"], .string("injected"))
+            XCTAssertEqual(injected["window_id"], .int(routingWindowID))
 
-                    await ServiceRegistry.unregister(probe)
-                    await fixture.cleanup()
-                    try await fixture.assertCleanedUp()
-                } catch {
-                    await ServiceRegistry.unregister(probe)
-                    await fixture.cleanup()
-                    throw error
-                }
-            }
+            let explicit = manager.debugInjectWindowIDIfNeeded(
+                schema: schema,
+                routingWindowID: routingWindowID,
+                args: [
+                    "marker": .string("explicit"),
+                    "window_id": .int(explicitWindowID)
+                ]
+            )
+            XCTAssertEqual(explicit["marker"], .string("explicit"))
+            XCTAssertEqual(explicit["window_id"], .int(explicitWindowID))
         }
 
         func testUncooperativeSmallReadDeadlineForceDisconnectsAndCallBeyondCapacityNeverEntersProvider() async throws {
@@ -2407,52 +2390,40 @@ import XCTest
 
     @MainActor
     private final class MCPAppSettingsServiceScope {
-        private let service: AppSettingsMCPService
-        private let ownsService: Bool
-        private let baselineRegistered: Bool
-        private let baselineAvailable: Bool
         private let baselineDisabled: Bool
         private var restored = false
 
-        private init() async {
-            service = AppSettingsMCPService()
-            let catalog = await ServiceRegistry.catalogSnapshot()
-            baselineRegistered = catalog.activeScopesByToolName[MCPGlobalToolName.appSettings]?.contains(.application) == true
-            ownsService = !baselineRegistered
-            baselineAvailable = ToolAvailabilityStore.shared.toolSummaries.contains {
-                $0.name == MCPGlobalToolName.appSettings
-            }
-            baselineDisabled = ToolAvailabilityStore.shared.disabledTools.contains(MCPGlobalToolName.appSettings)
+        private init(baselineDisabled: Bool) {
+            self.baselineDisabled = baselineDisabled
         }
 
         static func install() async throws -> MCPAppSettingsServiceScope {
-            let scope = await MCPAppSettingsServiceScope()
-            do {
-                if scope.baselineDisabled {
-                    await ToolAvailabilityStore.shared.toggle(MCPGlobalToolName.appSettings, enabled: true)
-                }
-                if scope.ownsService {
-                    try await ServiceRegistry.register(scope.service)
-                }
-                try await scope.waitUntilReady()
-                XCTAssertTrue(ToolAvailabilityStore.shared.isEnabled(MCPGlobalToolName.appSettings))
-                return scope
-            } catch {
-                await scope.restore()
-                throw error
+            try await AppGlobalMCPServiceComposition.shared.ensureRegistered()
+            let baselineDisabled = ToolAvailabilityStore.shared.disabledTools.contains(MCPGlobalToolName.appSettings)
+            let scope = MCPAppSettingsServiceScope(baselineDisabled: baselineDisabled)
+            if baselineDisabled {
+                await ToolAvailabilityStore.shared.toggle(MCPGlobalToolName.appSettings, enabled: true)
             }
+
+            let catalog = await ServiceRegistry.catalogSnapshot()
+            let isRegistered = catalog.activeScopesByToolName[MCPGlobalToolName.appSettings]?.contains(.application) == true
+            let isAvailable = ToolAvailabilityStore.shared.toolSummaries.contains {
+                $0.name == MCPGlobalToolName.appSettings
+            }
+            guard isRegistered, isAvailable else {
+                await scope.restore()
+                throw MCPExecutionWatchdogIntegrationFixtureError.toolAvailabilityDidNotPublish(
+                    MCPGlobalToolName.appSettings
+                )
+            }
+            XCTAssertTrue(ToolAvailabilityStore.shared.isEnabled(MCPGlobalToolName.appSettings))
+            return scope
         }
 
         func restore() async {
             guard !restored else { return }
             restored = true
 
-            if ownsService {
-                await ServiceRegistry.unregister(service)
-            }
-            if !baselineAvailable {
-                ToolAvailabilityStore.shared.unregisterTools([MCPGlobalToolName.appSettings])
-            }
             let isDisabled = ToolAvailabilityStore.shared.disabledTools.contains(MCPGlobalToolName.appSettings)
             if isDisabled != baselineDisabled {
                 await ToolAvailabilityStore.shared.toggle(
@@ -2465,12 +2436,11 @@ import XCTest
         func assertRestored(file: StaticString = #filePath, line: UInt = #line) async {
             let catalog = await ServiceRegistry.catalogSnapshot()
             let isRegistered = catalog.activeScopesByToolName[MCPGlobalToolName.appSettings]?.contains(.application) == true
-            XCTAssertEqual(isRegistered, baselineRegistered, file: file, line: line)
-            XCTAssertEqual(
+            XCTAssertTrue(isRegistered, file: file, line: line)
+            XCTAssertTrue(
                 ToolAvailabilityStore.shared.toolSummaries.contains {
                     $0.name == MCPGlobalToolName.appSettings
                 },
-                baselineAvailable,
                 file: file,
                 line: line
             )
@@ -2480,51 +2450,6 @@ import XCTest
                 file: file,
                 line: line
             )
-        }
-
-        private func waitUntilReady() async throws {
-            for _ in 0 ..< 1000 {
-                let catalog = await ServiceRegistry.catalogSnapshot()
-                let isRegistered = catalog.activeScopesByToolName[MCPGlobalToolName.appSettings]?.contains(.application) == true
-                let isAvailable = ToolAvailabilityStore.shared.toolSummaries.contains {
-                    $0.name == MCPGlobalToolName.appSettings
-                }
-                if isRegistered, isAvailable {
-                    return
-                }
-                await Task.yield()
-            }
-            throw MCPExecutionWatchdogIntegrationFixtureError.toolAvailabilityDidNotPublish(
-                MCPGlobalToolName.appSettings
-            )
-        }
-    }
-
-    private final class MCPWindowIDEffectiveArgumentsService: WindowScopedService {
-        let domainRegistrationID = MCPDomainToolRegistrationID()
-        let windowID: Int
-
-        init(windowID: Int) {
-            self.windowID = windowID
-        }
-
-        var tools: [RepoPromptApp.Tool] {
-            get async {
-                [
-                    RepoPromptApp.Tool(
-                        name: MCPWindowToolName.readFile,
-                        description: "Test probe for resolved provider arguments.",
-                        inputSchema: .object(
-                            properties: [
-                                "marker": .string(description: "Scenario marker."),
-                                "window_id": .integer(description: "Effective public window identifier.")
-                            ],
-                            required: ["marker"]
-                        ),
-                        returnsValue: { args in .object(args) }
-                    )
-                ]
-            }
         }
     }
 

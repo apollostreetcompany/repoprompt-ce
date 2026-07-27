@@ -38,3 +38,114 @@ final class AppDomainRuntimeComposition: Sendable {
         )
     }
 }
+
+/// Process-lifetime owner for application-scoped MCP services. Registration is
+/// coalesced so app startup, readiness, and test fixtures all join the same work
+/// and no caller receives a handle it could use to remove another caller's tools.
+@MainActor
+final class AppGlobalMCPServiceComposition {
+    enum RegistrationStatus: Equatable {
+        case idle
+        case registering
+        case registered
+        case failed(String)
+
+        var diagnosticDescription: String {
+            switch self {
+            case .idle:
+                "idle"
+            case .registering:
+                "registering"
+            case .registered:
+                "registered"
+            case let .failed(error):
+                "failed(\(error))"
+            }
+        }
+    }
+
+    static let shared = AppGlobalMCPServiceComposition(
+        runtime: AppDomainRuntimeComposition.shared.runtime,
+        windowStates: .shared,
+        networkManager: .shared
+    )
+
+    private struct RegistrationHandles {
+        let appSettings: MCPDomainToolRegistrationHandle
+        let windowRouting: MCPDomainToolRegistrationHandle
+    }
+
+    private let runtime: MCPDomainRuntime
+    private let appSettingsService: AppSettingsMCPService
+    private let windowRoutingService: WindowRoutingService
+    private var registrationHandles: RegistrationHandles?
+    private var registrationTask: Task<RegistrationHandles, Error>?
+    private var status: RegistrationStatus = .idle
+
+    private init(
+        runtime: MCPDomainRuntime,
+        windowStates: WindowStatesManager,
+        networkManager: ServerNetworkManager
+    ) {
+        self.runtime = runtime
+        appSettingsService = AppSettingsMCPService()
+        windowRoutingService = WindowRoutingService(
+            windowStates: windowStates,
+            networkMgr: networkManager
+        )
+    }
+
+    func registrationStatus() -> RegistrationStatus {
+        status
+    }
+
+    func ensureRegistered() async throws {
+        if let registrationHandles,
+           await ServiceRegistry.isActive(registrationHandles.appSettings),
+           await ServiceRegistry.isActive(registrationHandles.windowRouting)
+        {
+            await restoreAvailabilityPublicationIfNeeded()
+            status = .registered
+            return
+        }
+
+        if let registrationTask {
+            registrationHandles = try await registrationTask.value
+            await restoreAvailabilityPublicationIfNeeded()
+            status = .registered
+            return
+        }
+
+        status = .registering
+        let task = Task { @MainActor [runtime, appSettingsService, windowRoutingService] in
+            try await runtime.start()
+            let appSettings = try await ServiceRegistry.register(appSettingsService)
+            let windowRouting = try await windowRoutingService.registerDomainTools()
+            return RegistrationHandles(
+                appSettings: appSettings.handle,
+                windowRouting: windowRouting.handle
+            )
+        }
+        registrationTask = task
+
+        do {
+            registrationHandles = try await task.value
+            registrationTask = nil
+            await restoreAvailabilityPublicationIfNeeded()
+            status = .registered
+        } catch {
+            registrationTask = nil
+            status = .failed(String(reflecting: error))
+            throw error
+        }
+    }
+
+    private func restoreAvailabilityPublicationIfNeeded() async {
+        let publishedNames = Set(ToolAvailabilityStore.shared.toolSummaries.map(\.name))
+        guard !publishedNames.isSuperset(of: MCPGlobalToolName.orderedToolNames) else { return }
+
+        let appSettingsTools = await appSettingsService.tools
+        let windowRoutingTools = await windowRoutingService.tools
+        ToolAvailabilityStore.shared.registerTools(appSettingsTools + windowRoutingTools)
+    }
+}
