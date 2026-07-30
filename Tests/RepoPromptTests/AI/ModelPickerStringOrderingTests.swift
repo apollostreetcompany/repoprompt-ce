@@ -3,6 +3,23 @@ import XCTest
 @_spi(TestSupport) @testable import RepoPromptApp
 
 final class ModelPickerStringOrderingTests: XCTestCase {
+    private final class RevokingUserDefaults: UserDefaults {
+        var revokeAndReenableOnNextVisibilityRead = false
+
+        override func bool(forKey defaultName: String) -> Bool {
+            let value = super.bool(forKey: defaultName)
+            guard revokeAndReenableOnNextVisibilityRead,
+                  defaultName == "CodexShowExperimentalUnsupportedTiers"
+            else { return value }
+            revokeAndReenableOnNextVisibilityRead = false
+            let generationKey = "CodexExperimentalForcedUltrafastRevocationGeneration"
+            super.set(super.integer(forKey: generationKey) + 1, forKey: generationKey)
+            super.set(false, forKey: defaultName)
+            super.set(true, forKey: defaultName)
+            return value
+        }
+    }
+
     func testScalarOrderingUsesAsciiFoldThenRawScalarTieBreak() {
         XCTAssertEqual(
             ModelPickerStringOrdering.compare("GPT-5", "gpt-5", caseInsensitiveASCII: true),
@@ -460,7 +477,7 @@ final class ModelPickerStringOrderingTests: XCTestCase {
     @MainActor
     func testExperimentalUnsupportedUltrafastRequiresAcknowledgementAndStaysMarkedForced() throws {
         let suiteName = "ModelPickerStringOrderingTests.UnsupportedUltrafast.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = try XCTUnwrap(RevokingUserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let advertisedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
@@ -588,6 +605,30 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "ultrafast",
             "Enabled forced provenance must preserve the exact service tier"
+        )
+        let authorityGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+        defaults.revokeAndReenableOnNextVisibilityRead = true
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                requestRevocationGeneration: authorityGeneration,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "A disable/re-enable between authority reads must revoke the captured request"
+        )
+        let tierAuthorityGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+        defaults.revokeAndReenableOnNextVisibilityRead = true
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                requestRevocationGeneration: tierAuthorityGeneration,
+                defaults: defaults
+            )
         )
         let missingModel = "model_not_found: requested model gpt-5.3-codex does not exist"
         XCTAssertEqual(

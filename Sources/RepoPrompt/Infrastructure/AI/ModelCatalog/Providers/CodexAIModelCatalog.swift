@@ -127,13 +127,10 @@ enum CodexExperimentalUnsupportedTierPreferences {
         guard isKnownForcedOverride(rawModel, defaults: defaults) else {
             return rawModel
         }
-        if let requestRevocationGeneration,
-           requestRevocationGeneration != revocationGeneration(defaults: defaults)
-        {
+        guard hasExecutionAuthority(requestRevocationGeneration, defaults: defaults) else {
             return resettingUnsupportedModel(rawModel, records: [], defaults: defaults)
         }
-        guard !state(defaults: defaults).isEnabled else { return rawModel }
-        return resettingUnsupportedModel(rawModel, records: [], defaults: defaults)
+        return rawModel
     }
 
     static func isKnownForcedOverride(
@@ -174,12 +171,17 @@ enum CodexExperimentalUnsupportedTierPreferences {
         }) == true || isKnownForcedOverride(collapsed, defaults: defaults) else {
             return serviceTier
         }
-        if let requestRevocationGeneration,
-           requestRevocationGeneration != revocationGeneration(defaults: defaults)
-        {
-            return nil
+        guard hasExecutionAuthority(requestRevocationGeneration, defaults: defaults) else { return nil }
+        return serviceTier
+    }
+
+    private static func hasExecutionAuthority(_ requestGeneration: Int?, defaults: UserDefaults) -> Bool {
+        while true {
+            let generation = revocationGeneration(defaults: defaults)
+            let isEnabled = state(defaults: defaults).isEnabled
+            guard generation == revocationGeneration(defaults: defaults) else { continue }
+            return isEnabled && requestGeneration.map { $0 == generation } != false
         }
-        return state(defaults: defaults).isEnabled ? serviceTier : nil
     }
 
     static func recordServiceTierProvenance(

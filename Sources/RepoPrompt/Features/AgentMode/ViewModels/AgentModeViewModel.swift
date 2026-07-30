@@ -2291,7 +2291,6 @@ final class AgentModeViewModel: ObservableObject {
                 normalizeDisabledCodexExperimentalUnsupportedTierSelections(records: records)
             }
             .store(in: &cancellables)
-
         guard let promptManager else { return }
         installPromptManagerCascadeResolvers(promptManager)
 
@@ -2402,7 +2401,6 @@ final class AgentModeViewModel: ObservableObject {
                 UserDefaults.standard.set(lastUsed, forKey: Self.lastUsedModelsByAgentKey)
             }
         }
-
         var topLevelSelectionChanged = false
         if selectedAgent == .codexExec {
             let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
@@ -2416,7 +2414,6 @@ final class AgentModeViewModel: ObservableObject {
                 topLevelSelectionChanged = true
             }
         }
-
         var activeSelectionChanged = false
         for session in sessions.values where session.selectedAgent == .codexExec {
             var sessionChanged = false
@@ -2468,7 +2465,6 @@ final class AgentModeViewModel: ObservableObject {
             session.isDirty = true
             scheduleSave(for: session.tabID)
         }
-
         if activeSelectionChanged, let activeSession {
             isRestoringState = true
             selectedModelRaw = activeSession.selectedModelRaw

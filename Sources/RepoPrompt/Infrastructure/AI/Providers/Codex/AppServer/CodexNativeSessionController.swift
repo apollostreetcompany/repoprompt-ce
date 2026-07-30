@@ -120,7 +120,6 @@ extension CodexSessionControlling {
     }
 
     func retainUnsupportedTierRevocationGeneration(_: Int) {}
-
     func cleanupConversation(_ handle: ProviderConversationCleanupHandle, action: ProviderConversationCleanupAction) async -> ProviderConversationCleanupOutcome {
         .unsupported(message: "Codex runtime has no local API for \(action.rawValue) cleanup of conversations.")
     }
