@@ -200,6 +200,7 @@ enum CodexProviderHelpers {
     static func codexFallbackModelIfNeeded(attemptedModel: String?, errorDetail: String) -> String? {
         guard let attemptedModel, attemptedModel != "default" else { return nil }
         guard attemptedModel.hasPrefix("gpt-5.3-codex") else { return nil }
+        guard CodexModelSpecifier(raw: attemptedModel).serviceTier == nil else { return nil }
 
         let lowerDetail = errorDetail.lowercased()
         let indicatesMissingModel = lowerDetail.contains("model_not_found") ||

@@ -35,6 +35,7 @@ struct AgentModelsSettingsView: View {
     @State private var showAdvanced: Bool = false
     @State private var showSettingsPopover: Bool = false
     @State private var showCopyWorkspaceToGlobalConfirmation: Bool = false
+    @State private var showUnsupportedTierAcknowledgement: Bool = false
 
     init(
         promptVM: PromptViewModel,
@@ -99,6 +100,18 @@ struct AgentModelsSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This overwrites the global Agent Models profile used by all workspaces that inherit global settings.")
+        }
+        .confirmationDialog(
+            "Enable experimental unsupported tiers?",
+            isPresented: $showUnsupportedTierAcknowledgement,
+            titleVisibility: .visible
+        ) {
+            Button("Acknowledge Public Beta and Enable") {
+                viewModel.acknowledgeCodexUltrafastPublicBetaAndEnableUnsupportedTiers()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ultrafast is a public beta. Forced options are not advertised by the selected model, may be rejected by Codex, and never fall back automatically.")
         }
     }
 
@@ -653,6 +666,7 @@ struct AgentModelsSettingsView: View {
             if showAdvanced {
                 VStack(alignment: .leading, spacing: 14) {
                     syncToggleRow
+                    experimentalUnsupportedTiersToggle
                     if !viewModel.syncChatWithOracle {
                         builtinChatRow
                     }
@@ -698,6 +712,31 @@ struct AgentModelsSettingsView: View {
                 Text("Keep Built-in Chat Model synced with Oracle Model")
                     .font(.callout)
                 Text("When on, picking an Oracle model updates the Built-in Chat model to match. Turn off to override chat independently.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.switch)
+    }
+
+    private var experimentalUnsupportedTiersToggle: some View {
+        Toggle(isOn: Binding(
+            get: { viewModel.codexExperimentalUnsupportedTierState.isEnabled },
+            set: { enabled in
+                if enabled,
+                   !viewModel.codexExperimentalUnsupportedTierState.hasAcknowledgedPublicBeta
+                {
+                    showUnsupportedTierAcknowledgement = true
+                } else {
+                    _ = viewModel.setCodexExperimentalUnsupportedTiersEnabled(enabled)
+                }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Show experimental unsupported tiers")
+                    .font(.callout)
+                Text("Adds clearly marked Experimental Override choices for Codex models that do not advertise Ultrafast. Provider rejection is shown without fallback. Turning this off resets forced selections to the same model and reasoning effort without Ultrafast.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

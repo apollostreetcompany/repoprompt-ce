@@ -45,6 +45,9 @@ extension Notification.Name {
     /// `workspace`; workspace changes also include
     /// `userInfo[AgentModelsSettingsNotification.workspaceIDKey]`.
     static let agentModelsSettingsDidChange = Notification.Name("RepoPromptAgentModelsSettingsDidChange")
+    static let codexExperimentalUnsupportedTiersDidChange = Notification.Name(
+        "RepoPromptCodexExperimentalUnsupportedTiersDidChange"
+    )
 }
 
 enum AgentModelsSettingsNotification {
@@ -662,6 +665,111 @@ class GlobalSettingsStore: ObservableObject {
         let legacyKey = "contextBuilderModel"
         if let raw = defaults.string(forKey: legacyKey) {
             let next = AIModel.rawValueWithoutOpenAIServiceTier(raw)
+            if next != raw {
+                defaults.set(next, forKey: legacyKey)
+            }
+        }
+
+        guard globalChanged || !changedWorkspaceIDs.isEmpty else { return }
+        objectWillChange.send()
+        save()
+        if globalChanged {
+            postAgentModelsSettingsDidChange(scope: .global)
+        }
+        for workspaceID in changedWorkspaceIDs {
+            postAgentModelsSettingsDidChange(scope: .workspace(workspaceID))
+        }
+    }
+
+    /// Removes forced Codex Ultrafast selections from every Agent Models profile
+    /// in one durable transaction while preserving catalog-advertised variants.
+    /// Notifications are synchronous and emitted only after the complete state
+    /// has been installed and saved.
+    func normalizeDisabledCodexExperimentalUnsupportedTierVariants(
+        records: [CodexDynamicModelRecord]
+    ) {
+        func normalized(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            return CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                raw,
+                records: records
+            )
+        }
+
+        func normalizedContextBuilderModels(
+            _ models: [String: String]?
+        ) -> [String: String]? {
+            guard var models,
+                  let raw = models[AgentProviderKind.codexExec.rawValue]
+            else {
+                return models
+            }
+            models[AgentProviderKind.codexExec.rawValue] =
+                CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                    raw,
+                    records: records
+                )
+            return models
+        }
+
+        func normalizedRoleOverrides(_ overrides: [String: String]?) -> [String: String]? {
+            overrides?.mapValues {
+                CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                    $0,
+                    records: records
+                )
+            }
+        }
+
+        var globalChanged = false
+        var modelSelection = scalarPreferences.modelSelection ?? GlobalScalarPreferences.ModelSelectionSettings()
+        let planning = normalized(modelSelection.planningModel)
+        let compose = normalized(modelSelection.preferredComposeModel)
+        if planning != modelSelection.planningModel || compose != modelSelection.preferredComposeModel {
+            modelSelection.planningModel = planning
+            modelSelection.preferredComposeModel = compose
+            scalarPreferences.modelSelection = modelSelection
+            globalChanged = true
+        }
+
+        let contextBuilderModels = normalizedContextBuilderModels(globalDefaults.discoverModelsByAgent)
+        if contextBuilderModels != globalDefaults.discoverModelsByAgent {
+            globalDefaults.discoverModelsByAgent = contextBuilderModels
+            globalChanged = true
+        }
+
+        let roleOverrides = normalizedRoleOverrides(globalDefaults.mcpAgentRoleOverrides)
+        if roleOverrides != globalDefaults.mcpAgentRoleOverrides {
+            globalDefaults.mcpAgentRoleOverrides = roleOverrides
+            globalChanged = true
+        }
+
+        var changedWorkspaceIDs: [UUID] = []
+        for workspaceID in agentModelsSettingsByWorkspaceID.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard var settings = agentModelsSettingsByWorkspaceID[workspaceID],
+                  var profile = settings.profile
+            else {
+                continue
+            }
+            let old = profile
+            profile.planningModelRaw = normalized(profile.planningModelRaw)
+            profile.preferredComposeModelRaw = normalized(profile.preferredComposeModelRaw)
+            profile.contextBuilderModelsByAgent = normalizedContextBuilderModels(
+                profile.contextBuilderModelsByAgent
+            )
+            profile.mcpAgentRoleOverrides = normalizedRoleOverrides(profile.mcpAgentRoleOverrides)
+            guard profile != old else { continue }
+            settings.profile = profile
+            agentModelsSettingsByWorkspaceID[workspaceID] = settings
+            changedWorkspaceIDs.append(workspaceID)
+        }
+
+        let legacyKey = "contextBuilderModel"
+        if let raw = defaults.string(forKey: legacyKey) {
+            let next = CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                raw,
+                records: records
+            )
             if next != raw {
                 defaults.set(next, forKey: legacyKey)
             }

@@ -29,6 +29,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
     private let settingsManager: any SettingsManaging
     private let notificationCenter: NotificationCenter
     private let engine: AutoRecommendationEngine
+    private let defaults: UserDefaults
 
     // MARK: - Published state
 
@@ -38,6 +39,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
     @Published private(set) var profileSnapshot: AgentModelsSettingsProfile
     @Published private(set) var recommendations: RecommendationSet = .init()
     @Published private(set) var isApplyingAll: Bool = false
+    @Published private(set) var codexExperimentalUnsupportedTierState: CodexExperimentalUnsupportedTierPreferences.State
     @Published var syncChatWithOracle: Bool {
         didSet {
             guard !isReloadingScopedState, oldValue != syncChatWithOracle else { return }
@@ -106,7 +108,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         inheritanceMode = initialInheritanceMode
         profileSnapshot = initialProfile
         self.settingsManager = settingsManager
-        _ = defaults // Retained for initializer compatibility while storage lives in GlobalSettingsStore.
+        self.defaults = defaults
         self.notificationCenter = notificationCenter
         engine = AutoRecommendationEngine(
             settingsStore: settingsStore,
@@ -115,6 +117,9 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         )
         syncChatWithOracle = initialProfile.syncChatModelWithOracle
         restrictMCPAgentDiscoveryToRoleLabels = initialProfile.restrictMCPAgentDiscoveryToRoleLabels
+        codexExperimentalUnsupportedTierState = CodexExperimentalUnsupportedTierPreferences.state(
+            defaults: defaults
+        )
 
         observeNotifications()
         refresh()
@@ -258,6 +263,35 @@ final class AgentModelsSettingsViewModel: ObservableObject {
 
     var hasUnsatisfiedRecommendations: Bool {
         recommendations.hasUnsatisfied
+    }
+
+    func acknowledgeCodexUltrafastPublicBetaAndEnableUnsupportedTiers() {
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: defaults)
+        _ = setCodexExperimentalUnsupportedTiersEnabled(true)
+    }
+
+    @discardableResult
+    func setCodexExperimentalUnsupportedTiersEnabled(_ enabled: Bool) -> Bool {
+        let didSet = CodexExperimentalUnsupportedTierPreferences
+            .setShowsExperimentalUnsupportedTiers(enabled, defaults: defaults)
+        codexExperimentalUnsupportedTierState = CodexExperimentalUnsupportedTierPreferences.state(
+            defaults: defaults
+        )
+        guard didSet else { return false }
+
+        if !enabled {
+            let records = CodexDynamicModelStore.load(defaults: defaults)
+            settingsManager.globalSettingsStore
+                .normalizeDisabledCodexExperimentalUnsupportedTierVariants(
+                    records: records
+                )
+        }
+
+        notificationCenter.post(name: .codexExperimentalUnsupportedTiersDidChange, object: nil)
+        Task { [weak self] in
+            await self?.apiSettingsVM.updateAvailableModels()
+        }
+        return true
     }
 
     // MARK: - Scope
@@ -559,6 +593,18 @@ final class AgentModelsSettingsViewModel: ObservableObject {
                 self?.handleAgentModelsSettingsDidChange(notification)
             }
             .store(in: &cancellables)
+
+        notificationCenter.publisher(for: .codexExperimentalUnsupportedTiersDidChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                codexExperimentalUnsupportedTierState = CodexExperimentalUnsupportedTierPreferences
+                    .state(defaults: defaults)
+                Task { [weak self] in
+                    await self?.apiSettingsVM.updateAvailableModels()
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func handleAgentModelsSettingsDidChange(_ notification: Notification) {
@@ -588,6 +634,9 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         profileSnapshot = nextProfile
         syncChatWithOracle = nextProfile.syncChatModelWithOracle
         restrictMCPAgentDiscoveryToRoleLabels = nextProfile.restrictMCPAgentDiscoveryToRoleLabels
+        codexExperimentalUnsupportedTierState = CodexExperimentalUnsupportedTierPreferences.state(
+            defaults: defaults
+        )
         isReloadingScopedState = false
     }
 

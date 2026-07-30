@@ -2597,6 +2597,212 @@ final class SettingsJSONOnlyPersistenceTests: XCTestCase {
         return url
     }
 
+    func testCodexExperimentalUnsupportedTierPreferencePersistsAndPropagatesAcrossViewModels() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let notificationCenter = NotificationCenter()
+        let model = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        CodexDynamicModelStore.save([model], defaults: defaults)
+
+        let fileStore = CountingGlobalSettingsFileStore(document: GlobalSettingsDocument())
+        let store = try GlobalSettingsStore(defaults: defaults, fileStore: fileStore)
+        let manager = WindowSettingsManager(windowID: -501, store: store)
+        let first = AgentModelsSettingsViewModel(
+            apiSettingsVM: makeAPISettingsViewModel(),
+            settingsManager: manager,
+            settingsStore: store,
+            defaults: defaults,
+            notificationCenter: notificationCenter
+        )
+        let second = AgentModelsSettingsViewModel(
+            apiSettingsVM: makeAPISettingsViewModel(),
+            settingsManager: manager,
+            settingsStore: store,
+            defaults: defaults,
+            notificationCenter: notificationCenter
+        )
+
+        XCTAssertFalse(first.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertFalse(second.codexExperimentalUnsupportedTierState.isEnabled)
+
+        first.acknowledgeCodexUltrafastPublicBetaAndEnableUnsupportedTiers()
+        await drainMainQueue()
+
+        XCTAssertTrue(first.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertTrue(second.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertTrue(
+            CodexDynamicModelStore.modelOptions(defaults: defaults)
+                .contains { $0.id == "codex-auto-review-ultrafast" }
+        )
+
+        let relaunched = AgentModelsSettingsViewModel(
+            apiSettingsVM: makeAPISettingsViewModel(),
+            settingsManager: manager,
+            settingsStore: store,
+            defaults: defaults,
+            notificationCenter: notificationCenter
+        )
+        XCTAssertTrue(relaunched.codexExperimentalUnsupportedTierState.isEnabled)
+
+        XCTAssertTrue(second.setCodexExperimentalUnsupportedTiersEnabled(false))
+        await drainMainQueue()
+
+        XCTAssertTrue(first.codexExperimentalUnsupportedTierState.hasAcknowledgedPublicBeta)
+        XCTAssertFalse(first.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertFalse(second.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertFalse(relaunched.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertFalse(
+            CodexDynamicModelStore.modelOptions(defaults: defaults)
+                .contains { $0.id == "codex-auto-review-ultrafast" }
+        )
+    }
+
+    func testCodexExperimentalUnsupportedTierCleanupNormalizesAllScopesAndPreservesAdvertisedVariants() throws {
+        let workspaceID = UUID()
+        let defaults = try makeIsolatedDefaults()
+        let forced = "codex-auto-review-ultrafast"
+        let forcedLegacy = "codex_cli_\(forced)"
+        let forcedSelection = AgentModelSelectionID(
+            agentRaw: AgentProviderKind.codexExec.rawValue,
+            modelRaw: forced
+        ).rawValue
+        let resetSelection = AgentModelSelectionID(
+            agentRaw: AgentProviderKind.codexExec.rawValue,
+            modelRaw: "codex-auto-review"
+        ).rawValue
+        let advertised = "gpt-5.6-sol-ultrafast-high"
+        let crossProvider = "openrouter_custom_vendor/model-ultrafast"
+        defaults.set(forcedLegacy, forKey: "contextBuilderModel")
+
+        let records = [
+            CodexDynamicModelRecord(
+                id: "codex-auto-review",
+                model: "codex-auto-review",
+                displayName: "Codex Auto Review",
+                description: "Automated review",
+                isDefault: false
+            ),
+            CodexDynamicModelRecord(
+                id: "gpt-5.6-sol",
+                model: "gpt-5.6-sol",
+                displayName: "GPT-5.6 Sol",
+                description: "Frontier coding model",
+                isDefault: true,
+                supportedReasoningEfforts: [
+                    CodexDynamicReasoningRecord(
+                        reasoningEffort: CodexReasoningEffort.high.rawValue,
+                        description: "High effort"
+                    )
+                ],
+                defaultReasoningEffort: CodexReasoningEffort.high.rawValue,
+                serviceTiers: [
+                    CodexDynamicServiceTierRecord(
+                        id: CodexServiceTierVariantCatalog.ultrafastServiceTier,
+                        name: "Ultrafast",
+                        description: "Lowest-latency public beta"
+                    )
+                ]
+            )
+        ]
+        let fileStore = CountingGlobalSettingsFileStore(document: GlobalSettingsDocument(
+            agentModelsSettings: [
+                workspaceID: WorkspaceAgentModelsSettings(
+                    inheritanceMode: .useWorkspaceOverrides,
+                    profile: AgentModelsSettingsProfile(
+                        planningModelRaw: forcedLegacy,
+                        preferredComposeModelRaw: crossProvider,
+                        contextBuilderAgentRaw: AgentProviderKind.codexExec.rawValue,
+                        contextBuilderModelsByAgent: [
+                            AgentProviderKind.codexExec.rawValue: forced,
+                            AgentProviderKind.claudeCode.rawValue: forced
+                        ],
+                        mcpAgentRoleOverrides: [
+                            "explore": forcedSelection,
+                            "design": advertised
+                        ]
+                    )
+                )
+            ],
+            globalDefaults: GlobalDefaults(
+                discoverAgentRaw: AgentProviderKind.codexExec.rawValue,
+                discoverModelsByAgent: [
+                    AgentProviderKind.codexExec.rawValue: forced,
+                    AgentProviderKind.claudeCode.rawValue: forced
+                ],
+                mcpAgentRoleOverrides: [
+                    "code": forcedSelection,
+                    "review": advertised
+                ]
+            ),
+            scalarPreferences: GlobalScalarPreferences(
+                modelSelection: .init(
+                    preferredComposeModel: advertised,
+                    planningModel: forcedLegacy
+                )
+            )
+        ))
+        let store = try GlobalSettingsStore(defaults: defaults, fileStore: fileStore)
+        fileStore.saveCount = 0
+        let recorder = AgentModelsNotificationRecorder(observing: store)
+        defer { recorder.invalidate() }
+
+        store.normalizeDisabledCodexExperimentalUnsupportedTierVariants(records: records)
+
+        XCTAssertEqual(fileStore.saveCount, 1)
+        XCTAssertEqual(store.globalAgentModelsProfile().planningModelRaw, "codex_cli_codex-auto-review")
+        XCTAssertEqual(store.globalAgentModelsProfile().preferredComposeModelRaw, advertised)
+        XCTAssertEqual(
+            store.globalAgentModelsProfile().contextBuilderModelsByAgent?[AgentProviderKind.codexExec.rawValue],
+            "codex-auto-review"
+        )
+        XCTAssertEqual(
+            store.globalAgentModelsProfile().contextBuilderModelsByAgent?[AgentProviderKind.claudeCode.rawValue],
+            forced,
+            "Non-Codex model ownership must remain byte-identical"
+        )
+        XCTAssertEqual(store.globalAgentModelsProfile().mcpAgentRoleOverrides?["code"], resetSelection)
+        XCTAssertEqual(store.globalAgentModelsProfile().mcpAgentRoleOverrides?["review"], advertised)
+        XCTAssertEqual(
+            store.workspaceAgentModelsProfile(for: workspaceID)?.planningModelRaw,
+            "codex_cli_codex-auto-review"
+        )
+        XCTAssertEqual(
+            store.workspaceAgentModelsProfile(for: workspaceID)?.preferredComposeModelRaw,
+            crossProvider,
+            "Cross-provider selections must remain byte-identical"
+        )
+        XCTAssertEqual(
+            store.workspaceAgentModelsProfile(for: workspaceID)?
+                .contextBuilderModelsByAgent?[AgentProviderKind.codexExec.rawValue],
+            "codex-auto-review"
+        )
+        XCTAssertEqual(
+            store.workspaceAgentModelsProfile(for: workspaceID)?
+                .contextBuilderModelsByAgent?[AgentProviderKind.claudeCode.rawValue],
+            forced
+        )
+        XCTAssertEqual(
+            store.workspaceAgentModelsProfile(for: workspaceID)?.mcpAgentRoleOverrides?["explore"],
+            resetSelection
+        )
+        XCTAssertEqual(
+            store.workspaceAgentModelsProfile(for: workspaceID)?.mcpAgentRoleOverrides?["design"],
+            advertised
+        )
+        XCTAssertEqual(defaults.string(forKey: "contextBuilderModel"), "codex_cli_codex-auto-review")
+        XCTAssertEqual(Set(recorder.snapshot().compactMap(\.scope)), Set(["global", "workspace"]))
+
+        store.normalizeDisabledCodexExperimentalUnsupportedTierVariants(records: records)
+        XCTAssertEqual(fileStore.saveCount, 1, "Cleanup must be idempotent")
+    }
+
     func testTierCleanupNormalizesAllAgentModelsProfilesInOneSaveAndNotifiesExactScopes() throws {
         let workspaceID = UUID()
         let tierRaw = AIModel.openAIServiceTierVariant(base: .gpt54Pro, tier: "flex").rawValue

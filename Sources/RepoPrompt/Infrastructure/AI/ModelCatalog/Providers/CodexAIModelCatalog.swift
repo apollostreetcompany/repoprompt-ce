@@ -11,6 +11,104 @@ struct CodexDynamicServiceTierRecord: Codable, Hashable {
     let description: String
 }
 
+enum CodexServiceTierSupport: String, Codable, Hashable {
+    case catalogAdvertised
+    case forcedExperimentalOverride
+}
+
+enum CodexExperimentalUnsupportedTierPreferences {
+    struct State: Equatable {
+        let hasAcknowledgedPublicBeta: Bool
+        let showsExperimentalUnsupportedTiers: Bool
+
+        var isEnabled: Bool {
+            hasAcknowledgedPublicBeta && showsExperimentalUnsupportedTiers
+        }
+    }
+
+    private static let acknowledgementKey = "CodexUltrafastPublicBetaAcknowledged"
+    private static let visibilityKey = "CodexShowExperimentalUnsupportedTiers"
+
+    static func state(defaults: UserDefaults = .standard) -> State {
+        State(
+            hasAcknowledgedPublicBeta: defaults.bool(forKey: acknowledgementKey),
+            showsExperimentalUnsupportedTiers: defaults.bool(forKey: visibilityKey)
+        )
+    }
+
+    static func acknowledgePublicBeta(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: acknowledgementKey)
+    }
+
+    @discardableResult
+    static func setShowsExperimentalUnsupportedTiers(
+        _ enabled: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard !enabled || state(defaults: defaults).hasAcknowledgedPublicBeta else {
+            return false
+        }
+        defaults.set(enabled, forKey: visibilityKey)
+        return true
+    }
+
+    static func resettingUnsupportedSelection(
+        _ rawSelection: String,
+        records: [CodexDynamicModelRecord]
+    ) -> String {
+        if let selection = AgentModelSelectionID.parse(rawSelection),
+           selection.agentRaw == AgentProviderKind.codexExec.rawValue
+        {
+            let resetModel = resettingUnsupportedModel(selection.modelRaw, records: records)
+            guard resetModel != selection.modelRaw else { return rawSelection }
+            return AgentModelSelectionID(agentRaw: selection.agentRaw, modelRaw: resetModel).rawValue
+        }
+
+        for prefix in ["codex_cli_", "codex_custom_"] where rawSelection.lowercased().hasPrefix(prefix) {
+            let model = String(rawSelection.dropFirst(prefix.count))
+            let resetModel = resettingUnsupportedModel(model, records: records)
+            guard resetModel != model else { return rawSelection }
+            return prefix + resetModel
+        }
+
+        return rawSelection
+    }
+
+    static func resettingUnsupportedModel(
+        _ rawModel: String,
+        records: [CodexDynamicModelRecord]
+    ) -> String {
+        let specifier = CodexModelSpecifier(raw: rawModel)
+        guard specifier.serviceTier == CodexServiceTierVariantCatalog.ultrafastServiceTier,
+              let baseModel = specifier.baseModel,
+              !catalogAdvertisesUltrafast(baseModelID: baseModel, records: records)
+        else {
+            return rawModel
+        }
+
+        if let effort = specifier.reasoningEffort {
+            return "\(baseModel)-\(effort.rawValue)"
+        }
+        return baseModel
+    }
+
+    private static func catalogAdvertisesUltrafast(
+        baseModelID: String,
+        records: [CodexDynamicModelRecord]
+    ) -> Bool {
+        guard let record = records.first(where: {
+            $0.id.caseInsensitiveCompare(baseModelID) == .orderedSame
+                || $0.model.caseInsensitiveCompare(baseModelID) == .orderedSame
+        }) else {
+            return false
+        }
+        return record.serviceTiers.contains {
+            $0.id.caseInsensitiveCompare(CodexServiceTierVariantCatalog.ultrafastServiceTier)
+                == .orderedSame
+        }
+    }
+}
+
 struct CodexDynamicModelRecord: Codable, Hashable {
     let id: String
     let model: String
@@ -79,6 +177,7 @@ struct CodexDynamicModelOption: Hashable {
     let baseID: String
     let reasoningEffort: CodexReasoningEffort?
     let serviceTier: String?
+    let serviceTierSupport: CodexServiceTierSupport?
 }
 
 enum CodexDynamicModelMapper {
@@ -88,7 +187,10 @@ enum CodexDynamicModelMapper {
         let isDefault: Bool
     }
 
-    static func options(from remoteModels: [CodexAppServerClient.RemoteModel]) -> [CodexDynamicModelOption] {
+    static func options(
+        from remoteModels: [CodexAppServerClient.RemoteModel],
+        includeExperimentalUnsupportedTiers: Bool = CodexExperimentalUnsupportedTierPreferences.state().isEnabled
+    ) -> [CodexDynamicModelOption] {
         let records = remoteModels.map { model in
             CodexDynamicModelRecord(
                 id: model.id,
@@ -106,10 +208,16 @@ enum CodexDynamicModelMapper {
                 defaultServiceTier: model.defaultServiceTier
             )
         }
-        return options(from: records)
+        return options(
+            from: records,
+            includeExperimentalUnsupportedTiers: includeExperimentalUnsupportedTiers
+        )
     }
 
-    static func options(from records: [CodexDynamicModelRecord]) -> [CodexDynamicModelOption] {
+    static func options(
+        from records: [CodexDynamicModelRecord],
+        includeExperimentalUnsupportedTiers: Bool = CodexExperimentalUnsupportedTierPreferences.state().isEnabled
+    ) -> [CodexDynamicModelOption] {
         var options: [CodexDynamicModelOption] = []
         var seen = Set<String>()
 
@@ -139,9 +247,12 @@ enum CodexDynamicModelMapper {
                         isReasoningDefault: false,
                         baseID: baseID,
                         reasoningEffort: nil,
-                        serviceTier: nil
+                        serviceTier: nil,
+                        serviceTierSupport: nil
                     ),
                     advertisedUltrafast: advertisedUltrafast,
+                    forceExperimentalUltrafast: includeExperimentalUnsupportedTiers
+                        && advertisedUltrafast == nil,
                     seen: &seen,
                     into: &options
                 )
@@ -160,9 +271,12 @@ enum CodexDynamicModelMapper {
                         isReasoningDefault: effortEntry.isDefault,
                         baseID: baseID,
                         reasoningEffort: effortEntry.effort,
-                        serviceTier: nil
+                        serviceTier: nil,
+                        serviceTierSupport: nil
                     ),
                     advertisedUltrafast: advertisedUltrafast,
+                    forceExperimentalUltrafast: includeExperimentalUnsupportedTiers
+                        && advertisedUltrafast == nil,
                     seen: &seen,
                     into: &options
                 )
@@ -200,11 +314,12 @@ enum CodexDynamicModelMapper {
     private static func appendBaseAndAdvertisedUltrafast(
         baseOption: CodexDynamicModelOption,
         advertisedUltrafast: CodexDynamicServiceTierRecord?,
+        forceExperimentalUltrafast: Bool,
         seen: inout Set<String>,
         into output: inout [CodexDynamicModelOption]
     ) {
         appendOption(baseOption, seen: &seen, into: &output)
-        guard let advertisedUltrafast,
+        guard advertisedUltrafast != nil || forceExperimentalUltrafast,
               let variantID = CodexServiceTierVariantCatalog.variantID(
                   baseModelID: baseOption.baseID,
                   reasoningEffort: baseOption.reasoningEffort,
@@ -214,12 +329,26 @@ enum CodexDynamicModelMapper {
             return
         }
 
-        let tierDescription = advertisedUltrafast.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let description = tierDescription.isEmpty
-            ? baseOption.description
-            : [baseOption.description, tierDescription].filter { !$0.isEmpty }.joined(separator: " ")
+        let tierDescription = advertisedUltrafast?.description
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let support: CodexServiceTierSupport = advertisedUltrafast == nil
+            ? .forcedExperimentalOverride
+            : .catalogAdvertised
+        let experimentalDetail: String? = support == .forcedExperimentalOverride
+            ? "Experimental override: Ultrafast is not advertised by this model and the provider may reject it."
+            : nil
+        let description = [
+            baseOption.description,
+            tierDescription.isEmpty ? experimentalDetail : tierDescription
+        ]
+        .compactMap(\.self)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
         let baseName = AIModel.stripCodexReasoningSuffix(from: baseOption.displayName)
         var displayName = "\(baseName) \(CodexServiceTierVariantCatalog.ultrafastDisplayName)"
+        if support == .forcedExperimentalOverride {
+            displayName += " (Experimental Override)"
+        }
         if let reasoningEffort = baseOption.reasoningEffort {
             displayName += " \(reasoningEffort.displayName)"
         }
@@ -232,7 +361,8 @@ enum CodexDynamicModelMapper {
                 isReasoningDefault: baseOption.isReasoningDefault,
                 baseID: baseOption.baseID,
                 reasoningEffort: baseOption.reasoningEffort,
-                serviceTier: CodexServiceTierVariantCatalog.ultrafastServiceTier
+                serviceTier: CodexServiceTierVariantCatalog.ultrafastServiceTier,
+                serviceTierSupport: support
             ),
             seen: &seen,
             into: &output
@@ -376,7 +506,12 @@ enum CodexDynamicModelStore {
     }
 
     static func modelOptions(defaults: UserDefaults = .standard) -> [CodexDynamicModelOption] {
-        CodexDynamicModelMapper.options(from: load(defaults: defaults))
+        CodexDynamicModelMapper.options(
+            from: load(defaults: defaults),
+            includeExperimentalUnsupportedTiers: CodexExperimentalUnsupportedTierPreferences
+                .state(defaults: defaults)
+                .isEnabled
+        )
     }
 
     static func displayName(forModelID id: String, defaults: UserDefaults = .standard) -> String? {
