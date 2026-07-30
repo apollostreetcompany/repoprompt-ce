@@ -634,6 +634,14 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             advertised.id
         )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                "codex_custom_gpt-5.6-sol-ultrafast-high",
+                records: []
+            ),
+            "codex_custom_gpt-5.6-sol-ultrafast-high",
+            "Missing catalog provenance must preserve tiered selections conservatively"
+        )
 
         XCTAssertTrue(
             CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(

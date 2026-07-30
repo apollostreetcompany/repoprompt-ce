@@ -81,7 +81,11 @@ enum CodexExperimentalUnsupportedTierPreferences {
         let specifier = CodexModelSpecifier(raw: rawModel)
         guard specifier.serviceTier == CodexServiceTierVariantCatalog.ultrafastServiceTier,
               let baseModel = specifier.baseModel,
-              !catalogAdvertisesUltrafast(baseModelID: baseModel, records: records)
+              let catalogAdvertisesUltrafast = catalogAdvertisesUltrafast(
+                  baseModelID: baseModel,
+                  records: records
+              ),
+              !catalogAdvertisesUltrafast
         else {
             return rawModel
         }
@@ -95,12 +99,12 @@ enum CodexExperimentalUnsupportedTierPreferences {
     private static func catalogAdvertisesUltrafast(
         baseModelID: String,
         records: [CodexDynamicModelRecord]
-    ) -> Bool {
+    ) -> Bool? {
         guard let record = records.first(where: {
             $0.id.caseInsensitiveCompare(baseModelID) == .orderedSame
                 || $0.model.caseInsensitiveCompare(baseModelID) == .orderedSame
         }) else {
-            return false
+            return nil
         }
         return record.serviceTiers.contains {
             $0.id.caseInsensitiveCompare(CodexServiceTierVariantCatalog.ultrafastServiceTier)

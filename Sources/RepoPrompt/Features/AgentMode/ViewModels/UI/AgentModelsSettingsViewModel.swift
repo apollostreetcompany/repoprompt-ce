@@ -272,20 +272,23 @@ final class AgentModelsSettingsViewModel: ObservableObject {
 
     @discardableResult
     func setCodexExperimentalUnsupportedTiersEnabled(_ enabled: Bool) -> Bool {
+        if !enabled {
+            let records = CodexDynamicModelStore.load(defaults: defaults)
+            guard settingsManager.globalSettingsStore
+                .normalizeDisabledCodexExperimentalUnsupportedTierVariants(
+                    records: records
+                )
+            else {
+                return false
+            }
+        }
+
         let didSet = CodexExperimentalUnsupportedTierPreferences
             .setShowsExperimentalUnsupportedTiers(enabled, defaults: defaults)
         codexExperimentalUnsupportedTierState = CodexExperimentalUnsupportedTierPreferences.state(
             defaults: defaults
         )
         guard didSet else { return false }
-
-        if !enabled {
-            let records = CodexDynamicModelStore.load(defaults: defaults)
-            settingsManager.globalSettingsStore
-                .normalizeDisabledCodexExperimentalUnsupportedTierVariants(
-                    records: records
-                )
-        }
 
         notificationCenter.post(name: .codexExperimentalUnsupportedTiersDidChange, object: nil)
         Task { [weak self] in

@@ -2651,6 +2651,23 @@ final class SettingsJSONOnlyPersistenceTests: XCTestCase {
         )
         XCTAssertTrue(relaunched.codexExperimentalUnsupportedTierState.isEnabled)
 
+        var forcedProfile = store.globalAgentModelsProfile()
+        forcedProfile.planningModelRaw = "codex_cli_codex-auto-review-ultrafast"
+        store.setGlobalAgentModelsProfile(
+            forcedProfile,
+            contextBuilderWriteIntent: .userInitiated
+        )
+        fileStore.shouldFailSave = true
+
+        XCTAssertFalse(second.setCodexExperimentalUnsupportedTiersEnabled(false))
+        XCTAssertTrue(first.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertTrue(second.codexExperimentalUnsupportedTierState.isEnabled)
+        XCTAssertEqual(
+            store.globalAgentModelsProfile().planningModelRaw,
+            "codex_cli_codex-auto-review-ultrafast"
+        )
+
+        fileStore.shouldFailSave = false
         XCTAssertTrue(second.setCodexExperimentalUnsupportedTiersEnabled(false))
         await drainMainQueue()
 
@@ -2947,6 +2964,7 @@ private final class CountingGlobalSettingsFileStore: GlobalSettingsFileStoring {
     let fileURL: URL
     var document: GlobalSettingsDocument
     var saveCount = 0
+    var shouldFailSave = false
     var blockReason: GlobalSettingsPersistenceBlockReason? {
         nil
     }
@@ -2967,6 +2985,9 @@ private final class CountingGlobalSettingsFileStore: GlobalSettingsFileStoring {
 
     func save(_ document: GlobalSettingsDocument) throws {
         saveCount += 1
+        if shouldFailSave {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         var saved = document
         saved.schemaVersion = saved.requiredSchemaVersion
         saved.schemaLineage = GlobalSettingsDocument.schemaLineage

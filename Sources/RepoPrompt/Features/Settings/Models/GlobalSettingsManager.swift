@@ -685,9 +685,14 @@ class GlobalSettingsStore: ObservableObject {
     /// in one durable transaction while preserving catalog-advertised variants.
     /// Notifications are synchronous and emitted only after the complete state
     /// has been installed and saved.
+    @discardableResult
     func normalizeDisabledCodexExperimentalUnsupportedTierVariants(
         records: [CodexDynamicModelRecord]
-    ) {
+    ) -> Bool {
+        let originalScalarPreferences = scalarPreferences
+        let originalGlobalDefaults = globalDefaults
+        let originalAgentModelsSettings = agentModelsSettingsByWorkspaceID
+
         func normalized(_ raw: String?) -> String? {
             guard let raw else { return nil }
             return CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
@@ -765,25 +770,40 @@ class GlobalSettingsStore: ObservableObject {
         }
 
         let legacyKey = "contextBuilderModel"
-        if let raw = defaults.string(forKey: legacyKey) {
-            let next = CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
-                raw,
+        let legacyRaw = defaults.string(forKey: legacyKey)
+        let legacyNext = legacyRaw.map {
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                $0,
                 records: records
             )
-            if next != raw {
-                defaults.set(next, forKey: legacyKey)
+        }
+        let legacyChanged = legacyNext != legacyRaw
+
+        guard globalChanged || !changedWorkspaceIDs.isEmpty else {
+            if legacyChanged, let legacyNext {
+                defaults.set(legacyNext, forKey: legacyKey)
             }
+            return true
         }
 
-        guard globalChanged || !changedWorkspaceIDs.isEmpty else { return }
+        guard save() else {
+            scalarPreferences = originalScalarPreferences
+            globalDefaults = originalGlobalDefaults
+            agentModelsSettingsByWorkspaceID = originalAgentModelsSettings
+            return false
+        }
+
+        if legacyChanged, let legacyNext {
+            defaults.set(legacyNext, forKey: legacyKey)
+        }
         objectWillChange.send()
-        save()
         if globalChanged {
             postAgentModelsSettingsDidChange(scope: .global)
         }
         for workspaceID in changedWorkspaceIDs {
             postAgentModelsSettingsDidChange(scope: .workspace(workspaceID))
         }
+        return true
     }
 
     func setAgentModelsMCPAgentRoleOverrides(
