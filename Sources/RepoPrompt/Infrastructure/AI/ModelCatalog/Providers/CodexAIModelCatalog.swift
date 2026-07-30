@@ -127,17 +127,52 @@ enum CodexExperimentalUnsupportedTierPreferences {
         forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased())
     }
 
+    static func executionServiceTier(
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?,
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        guard let serviceTier,
+              serviceTier.caseInsensitiveCompare(
+                  CodexServiceTierVariantCatalog.ultrafastServiceTier
+              ) == .orderedSame,
+              !state(defaults: defaults).isEnabled,
+              let model
+        else {
+            return serviceTier
+        }
+        let effort = CodexReasoningEffort.parse(reasoningEffort)
+        let expanded = CodexServiceTierVariantCatalog.variantID(
+            baseModelID: model,
+            reasoningEffort: effort,
+            serviceTier: serviceTier
+        )
+        let collapsed = "\(model)-\(serviceTier)"
+        guard expanded.map({
+            isKnownForcedOverride($0, defaults: defaults)
+        }) == true || isKnownForcedOverride(collapsed, defaults: defaults) else {
+            return serviceTier
+        }
+        return nil
+    }
+
     static func recordServiceTierProvenance(
         options: [CodexDynamicModelOption],
         defaults: UserDefaults = .standard
     ) {
         var forced = forcedVariantIDs(defaults: defaults)
         for option in options where option.serviceTier != nil {
+            let collapsedID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(
+                for: option.id
+            ).lowercased()
             switch option.serviceTierSupport {
             case .forcedExperimentalOverride:
                 forced.insert(option.id.lowercased())
+                forced.insert(collapsedID)
             case .catalogAdvertised:
                 forced.remove(option.id.lowercased())
+                forced.remove(collapsedID)
             case nil:
                 break
             }

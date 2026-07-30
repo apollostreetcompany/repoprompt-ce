@@ -687,6 +687,32 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "gpt-5.3-codex-high",
             "Disabled forced selections must be non-executable at the wire boundary"
         )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "gpt-5.3-codex-ultrafast",
+                defaults: defaults
+            ),
+            "gpt-5.3-codex",
+            "Collapsed Agent Mode selections must retain durable forced provenance"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "Queued turns must drop a disabled forced tier immediately before dispatch"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "fast",
+                defaults: defaults
+            ),
+            "fast"
+        )
     }
 
     func testBestPracticeRecommendationsDoNotDefaultToMaxOrUltra() {
