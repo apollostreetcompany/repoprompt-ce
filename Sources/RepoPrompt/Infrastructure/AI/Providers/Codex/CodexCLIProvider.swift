@@ -77,6 +77,10 @@ final class CodexCLIProvider: AIProvider {
         let requestedModelIdentifier = modelIdentifier(for: model)
         let fallbackReasoningEffort = model.defaultReasoningEffort
         let serviceTier = model.codexServiceTier
+        let selectionRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: unsupportedTierDefaults
+            )
 
         return AsyncThrowingStream { continuation in
             let streamID = UUID()
@@ -97,6 +101,7 @@ final class CodexCLIProvider: AIProvider {
                         requestedModelIdentifier: requestedModelIdentifier,
                         fallbackReasoningEffort: fallbackReasoningEffort,
                         serviceTier: serviceTier,
+                        selectionRevocationGeneration: selectionRevocationGeneration,
                         requestID: streamID,
                         continuation: continuation
                     )
@@ -249,6 +254,7 @@ final class CodexCLIProvider: AIProvider {
         requestedModelIdentifier: String?,
         fallbackReasoningEffort: String?,
         serviceTier: String?,
+        selectionRevocationGeneration: Int,
         requestID: UUID,
         continuation: AsyncThrowingStream<AIStreamResult, Error>.Continuation
     ) async throws {
@@ -260,10 +266,6 @@ final class CodexCLIProvider: AIProvider {
         var didRetryModelFallback = false
         var didRetryManagedAuthRecovery = false
         let maxAttempts = maxRetries + 3
-        let selectionRevocationGeneration =
-            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
-                defaults: unsupportedTierDefaults
-            )
 
         while attempt < maxAttempts {
             try Task.checkCancellation()
