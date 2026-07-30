@@ -281,7 +281,8 @@ enum CodexDynamicModelMapper {
 
     static func options(
         from remoteModels: [CodexAppServerClient.RemoteModel],
-        includeExperimentalUnsupportedTiers: Bool = CodexExperimentalUnsupportedTierPreferences.state().isEnabled
+        includeExperimentalUnsupportedTiers: Bool = CodexExperimentalUnsupportedTierPreferences.state().isEnabled,
+        provenanceDefaults: UserDefaults = .standard
     ) -> [CodexDynamicModelOption] {
         let records = remoteModels.map { model in
             CodexDynamicModelRecord(
@@ -300,10 +301,15 @@ enum CodexDynamicModelMapper {
                 defaultServiceTier: model.defaultServiceTier
             )
         }
-        return options(
+        let options = options(
             from: records,
             includeExperimentalUnsupportedTiers: includeExperimentalUnsupportedTiers
         )
+        CodexExperimentalUnsupportedTierPreferences.recordServiceTierProvenance(
+            options: options,
+            defaults: provenanceDefaults
+        )
+        return options
     }
 
     static func options(

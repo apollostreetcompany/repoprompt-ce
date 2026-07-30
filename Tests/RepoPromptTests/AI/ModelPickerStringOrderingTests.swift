@@ -499,6 +499,21 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "serviceTiers": []
         ]))
         let models = [advertisedModel, unsupportedModel, fallbackEnabledModel]
+        let directLiveOptions = CodexDynamicModelMapper.options(
+            from: models,
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: defaults
+        )
+        XCTAssertTrue(
+            directLiveOptions.contains { $0.id == "gpt-5.3-codex-ultrafast-high" }
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
+                "gpt-5.3-codex-ultrafast-high",
+                defaults: defaults
+            ),
+            "The direct live-model picker path must persist no-fallback provenance"
+        )
         let records = CodexDynamicModelStore.canonicalRecords(from: models)
         CodexDynamicModelStore.save(models, defaults: defaults)
 
