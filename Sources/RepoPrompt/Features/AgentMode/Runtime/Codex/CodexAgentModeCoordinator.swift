@@ -5381,6 +5381,10 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         policyAlreadyInstalled: Bool = false,
         terminalizeRejectedSend: Bool = true
     ) async -> NativeSendOutcome {
+        let selectionRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: preferenceDefaults
+            )
         logCodex("[AgentModeVM] sendCodexNativeMessage called for tab \(session.tabID)")
         let wasRunAlreadyActive = session.runState.isActive
         let activeSendRunID = wasRunAlreadyActive ? session.runID : nil
@@ -5433,10 +5437,6 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         viewModel?.requestUIRefresh(tabID: session.tabID, urgent: true)
         cancelCodexIdleShutdown(for: session.tabID)
 
-        let selectionRevocationGeneration =
-            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
-                defaults: preferenceDefaults
-            )
         var selection = effectiveCodexSelection(
             for: session,
             requestRevocationGeneration: selectionRevocationGeneration
