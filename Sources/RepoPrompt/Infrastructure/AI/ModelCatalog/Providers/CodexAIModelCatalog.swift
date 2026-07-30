@@ -121,13 +121,18 @@ enum CodexExperimentalUnsupportedTierPreferences {
 
     static func executionModelRaw(
         _ rawModel: String,
+        requestRevocationGeneration: Int? = nil,
         defaults: UserDefaults = .standard
     ) -> String {
-        guard !state(defaults: defaults).isEnabled,
-              forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased())
-        else {
+        guard forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased()) else {
             return rawModel
         }
+        if let requestRevocationGeneration,
+           requestRevocationGeneration != revocationGeneration(defaults: defaults)
+        {
+            return resettingUnsupportedModel(rawModel, records: [], defaults: defaults)
+        }
+        guard !state(defaults: defaults).isEnabled else { return rawModel }
         return resettingUnsupportedModel(rawModel, records: [], defaults: defaults)
     }
 

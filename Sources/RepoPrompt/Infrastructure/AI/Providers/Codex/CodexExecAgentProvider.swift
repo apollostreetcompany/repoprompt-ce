@@ -29,6 +29,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
 
     static func codexModelCLIArgs(
         selectedModelString: String?,
+        requestRevocationGeneration: Int? = nil,
         unsupportedTierDefaults: UserDefaults = .standard
     ) -> (
         modelArgs: [String],
@@ -39,6 +40,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
         let executionModel = selectedModelString.map {
             CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
                 $0,
+                requestRevocationGeneration: requestRevocationGeneration,
                 defaults: unsupportedTierDefaults
             )
         }
@@ -55,11 +57,13 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
         selectedModelString: String?,
         serverEntries: [MCPIntegrationHelper.CodexServerEntry],
         brokenServers: Set<String>,
+        requestRevocationGeneration: Int? = nil,
         unsupportedTierDefaults: UserDefaults = .standard
     ) -> (args: [String], modelSpecifier: CodexModelSpecifier, executionModelString: String?) {
         var args: [String] = []
         let modelCLIArgs = codexModelCLIArgs(
             selectedModelString: selectedModelString,
+            requestRevocationGeneration: requestRevocationGeneration,
             unsupportedTierDefaults: unsupportedTierDefaults
         )
         let modelSpecifier = modelCLIArgs.specifier
@@ -189,7 +193,9 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
     // MARK: - Streaming
 
     func streamAgentMessage(_ message: AgentMessage, runID: UUID? = nil) async throws -> AsyncThrowingStream<AIStreamResult, Error> {
-        AsyncThrowingStream { continuation in
+        let requestRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration()
+        return AsyncThrowingStream { continuation in
             // Cancel any previous lingering task (defensive)
             self.streamTask?.cancel()
             self.streamTask = Task { [weak self] in
@@ -236,7 +242,8 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                                 let command = Self.buildCodexExecArguments(
                                     selectedModelString: selectedModelString,
                                     serverEntries: serverEntries,
-                                    brokenServers: brokenServers
+                                    brokenServers: brokenServers,
+                                    requestRevocationGeneration: requestRevocationGeneration
                                 )
                                 let args = command.args
                                 let modelSpecifier = command.modelSpecifier

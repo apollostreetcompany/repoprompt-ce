@@ -799,6 +799,19 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "Re-enabling must not revive a forced tier captured before the intervening disable"
         )
+        let revokedExecArguments = CodexExecAgentProvider.buildCodexExecArguments(
+            selectedModelString: forcedFallbackEnabled.id,
+            serverEntries: [],
+            brokenServers: [],
+            requestRevocationGeneration: preDisableRevocationGeneration,
+            unsupportedTierDefaults: defaults
+        ).args
+        XCTAssertFalse(
+            zip(revokedExecArguments, revokedExecArguments.dropFirst()).contains {
+                $0 == "-c" && $1 == "service_tier=ultrafast"
+            },
+            "Direct Exec must not revive a forced tier captured before disablement"
+        )
     }
 
     func testBestPracticeRecommendationsDoNotDefaultToMaxOrUltra() {

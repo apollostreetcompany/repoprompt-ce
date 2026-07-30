@@ -708,6 +708,7 @@ final class CodexNativeSessionController {
     private var commandExecutionMirrorStateByItemID: [String: CommandExecutionMirrorState] = [:]
     private var appServerRequestValueStyle: CodexAgentToolPreferences.AppServerRequestValueStyle = .configStyle
     private var dispatchedModelRaw: String?
+    private var pendingSelectionRevocationGeneration: Int?
 
     var hasActiveThread: Bool {
         threadID?.isEmpty == false
@@ -1177,10 +1178,13 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> SessionRef {
-        let unsupportedTierRevocationGeneration =
-            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
-                defaults: options.unsupportedTierDefaults
-            )
+        if pendingSelectionRevocationGeneration == nil {
+            pendingSelectionRevocationGeneration =
+                CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                    defaults: options.unsupportedTierDefaults
+                )
+        }
+        let unsupportedTierRevocationGeneration = pendingSelectionRevocationGeneration
         let resumeThreadID: String? = try existing.map { sessionRef in
             let threadID = sessionRef.conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !threadID.isEmpty else {
@@ -1541,8 +1545,8 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> CodexTurnStartReceipt {
-        let unsupportedTierRevocationGeneration =
-            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+        let unsupportedTierRevocationGeneration = pendingSelectionRevocationGeneration
+            ?? CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
                 defaults: options.unsupportedTierDefaults
             )
         guard let threadID else { throw CodexAppServerClient.ClientError.invalidResponse }
@@ -1612,6 +1616,7 @@ final class CodexNativeSessionController {
                     includeTransportGeneration: true
                 )
             #endif
+            pendingSelectionRevocationGeneration = nil
             return CodexTurnStartReceipt(provisionalSubmissionID: submissionID)
         } catch {
             #if DEBUG
