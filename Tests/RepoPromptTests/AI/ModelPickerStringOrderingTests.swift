@@ -561,6 +561,31 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertEqual(advertised.serviceTierSupport, .catalogAdvertised)
         XCTAssertFalse(advertised.displayName.contains("Experimental Override"))
 
+        _ = CodexDynamicModelMapper.options(
+            from: [],
+            includeExperimentalUnsupportedTiers: false,
+            provenanceDefaults: defaults
+        )
+        XCTAssertFalse(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(advertised.id, defaults: defaults),
+            "A transient empty catalog must preserve advertised provenance"
+        )
+
+        let withdrawnAdvertisedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "gpt-5.6-sol",
+            "model": "gpt-5.6-sol",
+            "displayName": "GPT-5.6 Sol",
+            "description": "Ultrafast withdrawn",
+            "isDefault": true,
+            "supportedReasoningEfforts": [["reasoningEffort": "high", "description": "High effort"]],
+            "defaultReasoningEffort": "high"
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [withdrawnAdvertisedModel],
+            includeExperimentalUnsupportedTiers: false,
+            provenanceDefaults: defaults
+        )
+
         let forced = try XCTUnwrap(enabledOptions.first { $0.id == "codex-auto-review-ultrafast" })
         XCTAssertEqual(forced.serviceTier, "ultrafast")
         XCTAssertNil(forced.reasoningEffort)
@@ -725,6 +750,19 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertTrue(reloadedState.hasAcknowledgedPublicBeta)
         XCTAssertFalse(reloadedState.showsExperimentalUnsupportedTiers)
         XCTAssertFalse(reloadedState.isEnabled)
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(advertised.id, defaults: defaults),
+            "gpt-5.6-sol-high",
+            "A persisted advertised selection must fail closed when the catalog withdraws Ultrafast"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.6-sol",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            )
+        )
         XCTAssertEqual(
             CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
                 forcedFallbackEnabled.id,

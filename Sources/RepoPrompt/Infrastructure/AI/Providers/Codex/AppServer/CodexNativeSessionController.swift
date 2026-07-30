@@ -566,8 +566,7 @@ final class CodexNativeSessionController {
         var goalSupportEnabledProvider: @MainActor () -> Bool = { false }
         var reasoningSummariesEnabledProvider: @MainActor () -> Bool = { false }
         var computerUseEnabledProvider: @MainActor () -> Bool = { false }
-        /// Defaults domain used to resolve forced experimental service tiers at dispatch.
-        /// Production uses `.standard`; tests inject an isolated suite to avoid host-state coupling.
+        /// Defaults domain for dispatch-time forced tier resolution; tests inject an isolated suite.
         var unsupportedTierDefaults: UserDefaults = .standard
 
         /// Fail-closed RepoPrompt MCP provisioning validator, applied by `startOrResume` only for a
@@ -8264,14 +8263,8 @@ final class CodexNativeSessionController {
     }
 
     private static func executionModelRaw(model: String?, reasoningEffort: String?, serviceTier: String?) -> String? {
-        guard var raw = model?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty
-        else {
-            return nil
-        }
-        if let serviceTier, !serviceTier.isEmpty {
-            raw += "-\(serviceTier)"
-        }
+        guard var raw = model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let serviceTier, !serviceTier.isEmpty { raw += "-\(serviceTier)" }
         if let reasoningEffort, !reasoningEffort.isEmpty {
             raw += "-\(reasoningEffort)"
         }

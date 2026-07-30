@@ -29,6 +29,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
     private static let acknowledgementKey = "CodexUltrafastPublicBetaAcknowledged"
     private static let visibilityKey = "CodexShowExperimentalUnsupportedTiers"
     private static let forcedVariantIDsKey = "CodexExperimentalForcedUltrafastVariantIDs"
+    private static let advertisedVariantIDsKey = "CodexCatalogAdvertisedUltrafastVariantIDs"
     private static let revocationGenerationKey = "CodexExperimentalForcedUltrafastRevocationGeneration"
     private static let authorityLock = NSLock()
     #if DEBUG
@@ -188,11 +189,15 @@ enum CodexExperimentalUnsupportedTierPreferences {
         options: [CodexDynamicModelOption],
         defaults: UserDefaults = .standard
     ) {
+        guard !options.isEmpty else { return }
         var forced = forcedVariantIDs(defaults: defaults)
+        let advertised = Set(
+            options.filter { $0.serviceTierSupport == .catalogAdvertised }
+                .flatMap { [$0.id.lowercased(), CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: $0.id).lowercased()] }
+        )
+        forced.formUnion(Set(defaults.stringArray(forKey: advertisedVariantIDsKey) ?? []).subtracting(advertised))
         for option in options where option.serviceTier != nil {
-            let collapsedID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(
-                for: option.id
-            ).lowercased()
+            let collapsedID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: option.id).lowercased()
             switch option.serviceTierSupport {
             case .forcedExperimentalOverride:
                 forced.insert(option.id.lowercased())
@@ -205,6 +210,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
             }
         }
         defaults.set(Array(forced).sorted(), forKey: forcedVariantIDsKey)
+        defaults.set(Array(advertised).sorted(), forKey: advertisedVariantIDsKey)
     }
 
     private static func forcedVariantIDs(defaults: UserDefaults) -> Set<String> {
