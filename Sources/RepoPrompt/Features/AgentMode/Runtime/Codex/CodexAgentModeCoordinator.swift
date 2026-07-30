@@ -1381,11 +1381,14 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 let isDefaultPlaceholder =
                     normalizedRaw.caseInsensitiveCompare(AgentModel.defaultModel.rawValue) == .orderedSame
                 order.append(key)
+                let experimentalOverrideSuffix = option.displayName.contains("(Experimental Override)")
+                    ? " (Experimental Override)"
+                    : ""
                 byRaw[key] = Collapsed(
                     rawValue: normalizedRaw,
                     displayName: isDefaultPlaceholder
                         ? AgentModel.defaultModel.displayName
-                        : Self.codexDisplayName(forBaseModel: normalizedRaw),
+                        : Self.codexDisplayName(forBaseModel: normalizedRaw) + experimentalOverrideSuffix,
                     description: option.description,
                     isPlaceholderDefault: option.isPlaceholderDefault,
                     isProviderDefault: option.isProviderDefault,

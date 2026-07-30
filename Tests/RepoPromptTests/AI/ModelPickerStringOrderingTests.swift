@@ -539,6 +539,12 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertEqual(forced.serviceTierSupport, .forcedExperimentalOverride)
         XCTAssertTrue(forced.displayName.contains("Experimental Override"))
         XCTAssertTrue(forced.description.contains("not advertised"))
+        let collapsedForced = try XCTUnwrap(
+            CodexAgentModeCoordinator.test_collapseCodexModelOptions([
+                option(raw: forced.id, displayName: forced.displayName)
+            ]).first
+        )
+        XCTAssertTrue(collapsedForced.displayName.contains("Experimental Override"))
 
         let forcedFallbackEnabled = try XCTUnwrap(
             enabledOptions.first { $0.id == "gpt-5.3-codex-ultrafast-high" }
