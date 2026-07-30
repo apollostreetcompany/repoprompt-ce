@@ -3,20 +3,16 @@ import XCTest
 @_spi(TestSupport) @testable import RepoPromptApp
 
 final class ModelPickerStringOrderingTests: XCTestCase {
-    private final class RevokingUserDefaults: UserDefaults {
-        var revokeAndReenableOnNextVisibilityRead = false
+    private final class TransitionObservingUserDefaults: UserDefaults {
+        var onNextGenerationWrite: (() -> Void)?
 
-        override func bool(forKey defaultName: String) -> Bool {
-            let value = super.bool(forKey: defaultName)
-            guard revokeAndReenableOnNextVisibilityRead,
-                  defaultName == "CodexShowExperimentalUnsupportedTiers"
-            else { return value }
-            revokeAndReenableOnNextVisibilityRead = false
-            let generationKey = "CodexExperimentalForcedUltrafastRevocationGeneration"
-            super.set(super.integer(forKey: generationKey) + 1, forKey: generationKey)
-            super.set(false, forKey: defaultName)
-            super.set(true, forKey: defaultName)
-            return value
+        override func set(_ value: Any?, forKey defaultName: String) {
+            super.set(value, forKey: defaultName)
+            guard defaultName == "CodexExperimentalForcedUltrafastRevocationGeneration",
+                  let onNextGenerationWrite
+            else { return }
+            self.onNextGenerationWrite = nil
+            onNextGenerationWrite()
         }
     }
 
@@ -475,9 +471,9 @@ final class ModelPickerStringOrderingTests: XCTestCase {
     }
 
     @MainActor
-    func testExperimentalUnsupportedUltrafastRequiresAcknowledgementAndStaysMarkedForced() throws {
+    func testExperimentalUnsupportedUltrafastRequiresAcknowledgementAndStaysMarkedForced() async throws {
         let suiteName = "ModelPickerStringOrderingTests.UnsupportedUltrafast.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(RevokingUserDefaults(suiteName: suiteName))
+        let defaults = try XCTUnwrap(TransitionObservingUserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let advertisedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
@@ -605,30 +601,6 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "ultrafast",
             "Enabled forced provenance must preserve the exact service tier"
-        )
-        let authorityGeneration =
-            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
-        defaults.revokeAndReenableOnNextVisibilityRead = true
-        XCTAssertEqual(
-            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
-                forcedFallbackEnabled.id,
-                requestRevocationGeneration: authorityGeneration,
-                defaults: defaults
-            ),
-            "gpt-5.3-codex-high",
-            "A disable/re-enable between authority reads must revoke the captured request"
-        )
-        let tierAuthorityGeneration =
-            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
-        defaults.revokeAndReenableOnNextVisibilityRead = true
-        XCTAssertNil(
-            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
-                model: "gpt-5.3-codex",
-                reasoningEffort: "high",
-                serviceTier: "ultrafast",
-                requestRevocationGeneration: tierAuthorityGeneration,
-                defaults: defaults
-            )
         )
         let missingModel = "model_not_found: requested model gpt-5.3-codex does not exist"
         XCTAssertEqual(
@@ -824,9 +796,49 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "fast"
         )
+        let disabledEntryGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+        let captureAtLockBoundary = DispatchSemaphore(value: 0)
+        CodexExperimentalUnsupportedTierPreferences.testAuthorityLockWillAcquire = {
+            captureAtLockBoundary.signal()
+        }
+        defer { CodexExperimentalUnsupportedTierPreferences.testAuthorityLockWillAcquire = nil }
+        var concurrentCapture: Task<(generation: Int, enabled: Bool), Never>?
+        defaults.onNextGenerationWrite = {
+            concurrentCapture = Task.detached {
+                let generation = CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+                return (generation, CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults).isEnabled)
+            }
+            XCTAssertEqual(captureAtLockBoundary.wait(timeout: .now() + 1), .success)
+        }
         XCTAssertTrue(
             CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
                 true,
+                defaults: defaults
+            )
+        )
+        XCTAssertGreaterThan(
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults),
+            disabledEntryGeneration,
+            "Enabling must invalidate requests captured while unsupported tiers were disabled"
+        )
+        let capture = await concurrentCapture?.value
+        XCTAssertEqual(capture?.generation, CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults))
+        XCTAssertEqual(capture?.enabled, true, "A capture attempted mid-transition must return only after enable commits")
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                requestRevocationGeneration: disabledEntryGeneration,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                requestRevocationGeneration: disabledEntryGeneration,
                 defaults: defaults
             )
         )

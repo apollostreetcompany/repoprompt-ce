@@ -197,12 +197,7 @@ enum CodexProviderHelpers {
 
     /// Returns a fallback model when Codex reports that a GPT-5.3 Codex model is unavailable.
     /// Maps reasoning tiers from gpt-5.3-codex-* to gpt-5.2-codex-* for a single retry.
-    static func codexFallbackModelIfNeeded(
-        attemptedModel: String?,
-        attemptedExecutionModel: String? = nil,
-        errorDetail: String,
-        defaults: UserDefaults = .standard
-    ) -> String? {
+    static func codexFallbackModelIfNeeded(attemptedModel: String?, attemptedExecutionModel: String? = nil, errorDetail: String, defaults: UserDefaults = .standard) -> String? {
         guard let attemptedModel, attemptedModel != "default" else { return nil }
         let fallbackClassificationModel = attemptedExecutionModel ?? attemptedModel
         guard fallbackClassificationModel.hasPrefix("gpt-5.3-codex") else { return nil }

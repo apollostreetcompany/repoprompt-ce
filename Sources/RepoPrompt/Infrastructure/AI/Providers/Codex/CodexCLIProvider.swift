@@ -886,10 +886,7 @@ final class CodexCLIProvider: AIProvider {
         )
     }
 
-    static func fallbackServiceTier(
-        currentServiceTier: String?,
-        attemptedExecutionModel: String?
-    ) -> String? {
+    static func fallbackServiceTier(currentServiceTier: String?, attemptedExecutionModel: String?) -> String? {
         guard let attemptedExecutionModel else { return currentServiceTier }
         return CodexModelSpecifier(raw: attemptedExecutionModel).serviceTier
     }

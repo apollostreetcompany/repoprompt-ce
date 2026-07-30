@@ -8263,11 +8263,7 @@ final class CodexNativeSessionController {
         params["serviceTier"] = serviceTier
     }
 
-    private static func executionModelRaw(
-        model: String?,
-        reasoningEffort: String?,
-        serviceTier: String?
-    ) -> String? {
+    private static func executionModelRaw(model: String?, reasoningEffort: String?, serviceTier: String?) -> String? {
         guard var raw = model?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {

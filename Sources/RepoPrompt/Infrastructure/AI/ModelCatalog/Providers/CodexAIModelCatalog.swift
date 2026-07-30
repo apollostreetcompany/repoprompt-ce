@@ -30,16 +30,17 @@ enum CodexExperimentalUnsupportedTierPreferences {
     private static let visibilityKey = "CodexShowExperimentalUnsupportedTiers"
     private static let forcedVariantIDsKey = "CodexExperimentalForcedUltrafastVariantIDs"
     private static let revocationGenerationKey = "CodexExperimentalForcedUltrafastRevocationGeneration"
+    private static let authorityLock = NSLock()
+    #if DEBUG
+        nonisolated(unsafe) static var testAuthorityLockWillAcquire: (() -> Void)?
+    #endif
 
     static func state(defaults: UserDefaults = .standard) -> State {
-        State(
-            hasAcknowledgedPublicBeta: defaults.bool(forKey: acknowledgementKey),
-            showsExperimentalUnsupportedTiers: defaults.bool(forKey: visibilityKey)
-        )
+        authorityLock.withLock { State(hasAcknowledgedPublicBeta: defaults.bool(forKey: acknowledgementKey), showsExperimentalUnsupportedTiers: defaults.bool(forKey: visibilityKey)) }
     }
 
     static func acknowledgePublicBeta(defaults: UserDefaults = .standard) {
-        defaults.set(true, forKey: acknowledgementKey)
+        authorityLock.withLock { defaults.set(true, forKey: acknowledgementKey) }
     }
 
     @discardableResult
@@ -47,21 +48,21 @@ enum CodexExperimentalUnsupportedTierPreferences {
         _ enabled: Bool,
         defaults: UserDefaults = .standard
     ) -> Bool {
-        guard !enabled || state(defaults: defaults).hasAcknowledgedPublicBeta else {
-            return false
+        authorityLock.withLock {
+            guard !enabled || defaults.bool(forKey: acknowledgementKey) else { return false }
+            if enabled != defaults.bool(forKey: visibilityKey) {
+                defaults.set(defaults.integer(forKey: revocationGenerationKey) + 1, forKey: revocationGenerationKey)
+            }
+            defaults.set(enabled, forKey: visibilityKey)
+            return true
         }
-        if !enabled, state(defaults: defaults).showsExperimentalUnsupportedTiers {
-            defaults.set(
-                revocationGeneration(defaults: defaults) + 1,
-                forKey: revocationGenerationKey
-            )
-        }
-        defaults.set(enabled, forKey: visibilityKey)
-        return true
     }
 
     static func revocationGeneration(defaults: UserDefaults = .standard) -> Int {
-        defaults.integer(forKey: revocationGenerationKey)
+        #if DEBUG
+            testAuthorityLockWillAcquire?()
+        #endif
+        return authorityLock.withLock { defaults.integer(forKey: revocationGenerationKey) }
     }
 
     static func resettingUnsupportedSelection(
@@ -176,11 +177,10 @@ enum CodexExperimentalUnsupportedTierPreferences {
     }
 
     private static func hasExecutionAuthority(_ requestGeneration: Int?, defaults: UserDefaults) -> Bool {
-        while true {
-            let generation = revocationGeneration(defaults: defaults)
-            let isEnabled = state(defaults: defaults).isEnabled
-            guard generation == revocationGeneration(defaults: defaults) else { continue }
-            return isEnabled && requestGeneration.map { $0 == generation } != false
+        authorityLock.withLock {
+            let generation = defaults.integer(forKey: revocationGenerationKey)
+            let enabled = defaults.bool(forKey: acknowledgementKey) && defaults.bool(forKey: visibilityKey)
+            return enabled && requestGeneration.map { $0 == generation } != false
         }
     }
 

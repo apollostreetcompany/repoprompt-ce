@@ -2384,9 +2384,7 @@ final class AgentModeViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func normalizeDisabledCodexExperimentalUnsupportedTierSelections(
-        records: [CodexDynamicModelRecord]
-    ) {
+    private func normalizeDisabledCodexExperimentalUnsupportedTierSelections(records: [CodexDynamicModelRecord]) {
         let codexRaw = AgentProviderKind.codexExec.rawValue
         var lastUsed = UserDefaults.standard.dictionary(
             forKey: Self.lastUsedModelsByAgentKey
@@ -2475,10 +2473,7 @@ final class AgentModeViewModel: ObservableObject {
         }
     }
 
-    private static func normalizedDisabledCodexExperimentalUnsupportedTierModel(
-        _ rawModel: String,
-        records: [CodexDynamicModelRecord]
-    ) -> String {
+    private static func normalizedDisabledCodexExperimentalUnsupportedTierModel(_ rawModel: String, records: [CodexDynamicModelRecord]) -> String {
         CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
             rawModel,
             records: records,
@@ -2486,11 +2481,7 @@ final class AgentModeViewModel: ObservableObject {
         )
     }
 
-    private static func normalizedPendingCodexServiceTier(
-        model: String?,
-        reasoningEffort: String?,
-        serviceTier: String?
-    ) -> String? {
+    private static func normalizedPendingCodexServiceTier(model: String?, reasoningEffort: String?, serviceTier: String?) -> String? {
         CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
             model: model,
             reasoningEffort: reasoningEffort,
