@@ -457,6 +457,180 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testExperimentalUnsupportedUltrafastRequiresAcknowledgementAndStaysMarkedForced() throws {
+        let suiteName = "ModelPickerStringOrderingTests.UnsupportedUltrafast.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let advertisedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "gpt-5.6-sol",
+            "model": "gpt-5.6-sol",
+            "displayName": "GPT-5.6 Sol",
+            "description": "Frontier coding model",
+            "isDefault": true,
+            "supportedReasoningEfforts": [
+                ["reasoningEffort": "high", "description": "High effort"]
+            ],
+            "defaultReasoningEffort": "high",
+            "serviceTiers": [
+                ["id": "ultrafast", "name": "Ultrafast", "description": "Lowest-latency public beta"]
+            ]
+        ]))
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        let fallbackEnabledModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "gpt-5.3-codex",
+            "model": "gpt-5.3-codex",
+            "displayName": "GPT-5.3 Codex",
+            "description": "Legacy fallback-enabled model",
+            "isDefault": false,
+            "supportedReasoningEfforts": [
+                ["reasoningEffort": "high", "description": "High effort"]
+            ],
+            "defaultReasoningEffort": "high",
+            "serviceTiers": []
+        ]))
+        let models = [advertisedModel, unsupportedModel, fallbackEnabledModel]
+        let directLiveOptions = CodexDynamicModelMapper.options(
+            from: models,
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: defaults
+        )
+        XCTAssertTrue(
+            directLiveOptions.contains { $0.id == "gpt-5.3-codex-ultrafast-high" }
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
+                "gpt-5.3-codex-ultrafast-high",
+                defaults: defaults
+            ),
+            "The direct live-model picker path must persist no-fallback provenance"
+        )
+        let records = CodexDynamicModelStore.canonicalRecords(from: models)
+        CodexDynamicModelStore.save(models, defaults: defaults)
+
+        var state = CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults)
+        XCTAssertFalse(state.hasAcknowledgedPublicBeta)
+        XCTAssertFalse(state.showsExperimentalUnsupportedTiers)
+        XCTAssertFalse(state.isEnabled)
+        XCTAssertFalse(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+
+        let hiddenOptions = CodexDynamicModelStore.modelOptions(defaults: defaults)
+        XCTAssertFalse(hiddenOptions.contains { $0.id.hasPrefix("codex-auto-review-ultrafast") })
+
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: defaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        state = CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults)
+        XCTAssertTrue(state.hasAcknowledgedPublicBeta)
+        XCTAssertTrue(state.showsExperimentalUnsupportedTiers)
+        XCTAssertTrue(state.isEnabled)
+
+        let enabledOptions = CodexDynamicModelStore.modelOptions(defaults: defaults)
+        let advertised = try XCTUnwrap(enabledOptions.first { $0.id == "gpt-5.6-sol-ultrafast-high" })
+        XCTAssertEqual(advertised.serviceTierSupport, .catalogAdvertised)
+        XCTAssertFalse(advertised.displayName.contains("Experimental Override"))
+
+        let forced = try XCTUnwrap(enabledOptions.first { $0.id == "codex-auto-review-ultrafast" })
+        XCTAssertEqual(forced.serviceTier, "ultrafast")
+        XCTAssertNil(forced.reasoningEffort)
+        XCTAssertEqual(forced.serviceTierSupport, .forcedExperimentalOverride)
+        XCTAssertTrue(forced.displayName.contains("Experimental Override"))
+        XCTAssertTrue(forced.description.contains("not advertised"))
+
+        let forcedFallbackEnabled = try XCTUnwrap(
+            enabledOptions.first { $0.id == "gpt-5.3-codex-ultrafast-high" }
+        )
+        XCTAssertEqual(forcedFallbackEnabled.serviceTierSupport, .forcedExperimentalOverride)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                "codex-auto-review-ultrafast",
+                records: records
+            ),
+            "codex-auto-review"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                "openrouter_custom_vendor/model-ultrafast",
+                records: records
+            ),
+            "openrouter_custom_vendor/model-ultrafast",
+            "Bare selections without Codex ownership must remain byte-identical"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                "codexExec:codex-auto-review-ultrafast",
+                records: records
+            ),
+            "codexExec:codex-auto-review"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                "codex_cli_codex-auto-review-ultrafast",
+                records: records
+            ),
+            "codex_cli_codex-auto-review"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                advertised.id,
+                records: records
+            ),
+            advertised.id
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
+                "codex_custom_gpt-5.6-sol-ultrafast-high",
+                records: []
+            ),
+            "codex_custom_gpt-5.6-sol-ultrafast-high",
+            "Missing catalog provenance must preserve tiered selections conservatively"
+        )
+
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                false,
+                defaults: defaults
+            )
+        )
+        let reloadedState = CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults)
+        XCTAssertTrue(reloadedState.hasAcknowledgedPublicBeta)
+        XCTAssertFalse(reloadedState.showsExperimentalUnsupportedTiers)
+        XCTAssertFalse(reloadedState.isEnabled)
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                forcedFallbackEnabled.id,
+                records: [],
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Durable forced provenance must survive a missing catalog record"
+        )
+    }
+
     func testBestPracticeRecommendationsDoNotDefaultToMaxOrUltra() {
         XCTAssertEqual(BestPracticeProfiles.bestPlanning.modelLabel, "GPT-5.6 Sol")
         XCTAssertEqual(BestPracticeProfiles.bestPlanning.modelString, "gpt-5.6-sol")
