@@ -669,7 +669,11 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
                     defaults: unsupportedTierDefaults
                 )
             )
-            let recorder = UnsupportedTierRetryRecorder(defaults: unsupportedTierDefaults)
+            let retryMethod = existing == nil ? "thread/start" : "thread/resume"
+            let recorder = UnsupportedTierRetryRecorder(
+                defaults: unsupportedTierDefaults,
+                retryMethod: retryMethod
+            )
             var options = CodexNativeSessionController.Options.agentModeDefault(
                 approvalPolicyProvider: { .never },
                 sandboxModeProvider: { .workspaceWrite },
@@ -699,6 +703,80 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             await controller.shutdown()
             XCTAssertEqual(recorder.serviceTiers, ["ultrafast", "<omitted>"])
         }
+    }
+
+    func testUnsupportedUltrafastDisableDuringTurnCompatibilityRetryDropsTier() async throws {
+        let suiteName = "CodexNativeSessionControllerGoalConfigTests.UnsupportedUltrafastTurnRetry.\(UUID().uuidString)"
+        let unsupportedTierDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { unsupportedTierDefaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: unsupportedTierDefaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: unsupportedTierDefaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: unsupportedTierDefaults
+            )
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CodexNativeSessionControllerGoalConfigTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        temporaryDirectories.append(directory)
+        let recordURL = directory.appendingPathComponent("requests.jsonl")
+        let executableURL = try makeFakeCodexAppServer(in: directory, recordURL: recordURL)
+        let recorder = UnsupportedTierRetryRecorder(
+            defaults: unsupportedTierDefaults,
+            retryMethod: "turn/start"
+        )
+        var options = CodexNativeSessionController.Options.agentModeDefault(
+            approvalPolicyProvider: { .never },
+            sandboxModeProvider: { .workspaceWrite },
+            approvalReviewerProvider: { .user }
+        )
+        options.unsupportedTierDefaults = unsupportedTierDefaults
+        let controller = await makeController(
+            executableURL: executableURL,
+            initialProcessLaunchDirectory: directory.path,
+            workspacePaths: .uniform(directory.path),
+            options: options,
+            requestExecutor: { method, params, _ in
+                try recorder.execute(method: method, params: params)
+            }
+        )
+        addTeardownBlock {
+            await controller.shutdown()
+        }
+
+        _ = try await controller.startOrResume(
+            existing: nil,
+            baseInstructions: "Agent",
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        _ = try await controller.startUserTurn(
+            text: "Review",
+            images: [],
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        await controller.shutdown()
+
+        XCTAssertEqual(recorder.serviceTiers, ["ultrafast", "<omitted>"])
     }
 
     func testNativeSessionControllerDefaultOptionsOmitProcessReasoningSummaryOverride() async throws {
@@ -1556,10 +1634,12 @@ private actor UnsupportedTierProvisionerGate {
 private final class UnsupportedTierRetryRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private let defaults: UserDefaults
+    private let retryMethod: String
     private var recordedServiceTiers: [String] = []
 
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, retryMethod: String) {
         self.defaults = defaults
+        self.retryMethod = retryMethod
     }
 
     var serviceTiers: [String] {
@@ -1572,6 +1652,9 @@ private final class UnsupportedTierRetryRecorder: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        guard method == retryMethod else {
+            return response(for: method)
+        }
         recordedServiceTiers.append(params?["serviceTier"] as? String ?? "<omitted>")
         if recordedServiceTiers.count == 1 {
             _ = CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
@@ -1588,6 +1671,13 @@ private final class UnsupportedTierRetryRecorder: @unchecked Sendable {
             )
         }
 
+        return response(for: method)
+    }
+
+    private func response(for method: String) -> [String: Any] {
+        if method == "turn/start" {
+            return ["turn": ["id": "turn-1"]]
+        }
         let threadID = method == "thread/resume" ? "existing-thread" : "fresh-thread"
         return ["thread": ["id": threadID, "status": "idle", "turns": []]]
     }

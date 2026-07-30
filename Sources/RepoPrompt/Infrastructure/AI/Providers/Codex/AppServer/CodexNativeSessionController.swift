@@ -1517,14 +1517,6 @@ final class CodexNativeSessionController {
     ) async throws -> CodexTurnStartReceipt {
         guard let threadID else { throw CodexAppServerClient.ClientError.invalidResponse }
         let input = try Self.turnInput(text: text, images: images)
-        let executionServiceTier =
-            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
-                model: model,
-                reasoningEffort: reasoningEffort,
-                serviceTier: serviceTier,
-                defaults: options.unsupportedTierDefaults
-            )
-
         var params: [String: Any] = [
             "threadId": threadID,
             "input": input
@@ -1535,13 +1527,9 @@ final class CodexNativeSessionController {
         if let reasoningEffort {
             params["effort"] = reasoningEffort
         }
-        Self.addServiceTier(executionServiceTier, to: &params)
         if let executionDirectory = workspacePaths.executionDirectory {
             params["cwd"] = executionDirectory
         }
-        #if DEBUG
-            print("[CodexNativeSessionController] turn/start request model=\(String(describing: params["model"] ?? "default")) effort=\(String(describing: params["effort"] ?? "default")) serviceTier=\(String(describing: params["serviceTier"] ?? "missing")) threadID=\(threadID)")
-        #endif
         let sandboxMode = options.sandboxModeProvider()
         #if DEBUG
             let turnAcceptanceStartMS = AgentModePerfDiagnostics.timestampMSIfEnabled()
@@ -1554,6 +1542,17 @@ final class CodexNativeSessionController {
                 useDefaultTimeout: false
             ) { requestValueStyle in
                 var requestParams = params
+                let executionServiceTier =
+                    CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                        model: model,
+                        reasoningEffort: reasoningEffort,
+                        serviceTier: serviceTier,
+                        defaults: options.unsupportedTierDefaults
+                    )
+                Self.addServiceTier(executionServiceTier, to: &requestParams)
+                #if DEBUG
+                    print("[CodexNativeSessionController] turn/start request model=\(String(describing: requestParams["model"] ?? "default")) effort=\(String(describing: requestParams["effort"] ?? "default")) serviceTier=\(String(describing: requestParams["serviceTier"] ?? "missing")) threadID=\(threadID)")
+                #endif
                 requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                 requestParams["approvalsReviewer"] = options.approvalReviewerProvider().appServerRequestValue
                 requestParams["sandboxPolicy"] = Self.appServerTurnSandboxPolicyPayload(

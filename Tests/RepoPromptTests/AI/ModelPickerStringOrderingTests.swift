@@ -764,6 +764,79 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertFalse(BestPracticeProfiles.codexVsOpenAIExplanation.contains("Sol XHigh for ChatGPT"))
     }
 
+    @MainActor
+    func testRestoredCodexSelectionNormalizesDisabledForcedTierAndPreservesSupportedVariants() throws {
+        let suiteName = "ModelPickerStringOrderingTests.RestoredUnsupportedUltrafast.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let records = [
+            CodexDynamicModelRecord(
+                id: "codex-auto-review",
+                model: "codex-auto-review",
+                displayName: "Codex Auto Review",
+                description: "Automated review",
+                isDefault: false
+            ),
+            CodexDynamicModelRecord(
+                id: "gpt-5.6-sol",
+                model: "gpt-5.6-sol",
+                displayName: "GPT-5.6 Sol",
+                description: "Frontier coding model",
+                isDefault: true,
+                serviceTiers: [
+                    .init(id: "ultrafast", name: "Ultrafast", description: "Lowest latency")
+                ]
+            )
+        ]
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: defaults
+        )
+
+        XCTAssertEqual(
+            CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
+                from: "codex-auto-review-ultrafast",
+                records: records,
+                defaults: defaults
+            ),
+            "codex-auto-review"
+        )
+        XCTAssertEqual(
+            CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
+                from: "gpt-5.6-sol-ultrafast",
+                records: records,
+                defaults: defaults
+            ),
+            "gpt-5.6-sol-ultrafast"
+        )
+
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: defaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
+                from: "codex-auto-review-ultrafast",
+                records: records,
+                defaults: defaults
+            ),
+            "codex-auto-review-ultrafast"
+        )
+    }
+
     func testSentryTelemetryModelFamilyIncludesGpt56() {
         XCTAssertEqual(SentryTelemetryBootstrap.ModelFamily.gpt56.rawValue, "gpt_5_6")
     }
