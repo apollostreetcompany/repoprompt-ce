@@ -740,6 +740,21 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "gpt-5.2-codex-high",
             "A disabled forced selection dispatched without its tier must retain the established base-model fallback"
         )
+        XCTAssertNil(
+            CodexCLIProvider.fallbackServiceTier(
+                currentServiceTier: "ultrafast",
+                attemptedExecutionModel: "gpt-5.3-codex-high"
+            ),
+            "The fallback retry must not revive a forced tier omitted by the failed wire attempt"
+        )
+        XCTAssertEqual(
+            CodexCLIProvider.fallbackServiceTier(
+                currentServiceTier: "fast",
+                attemptedExecutionModel: "gpt-5.3-codex-fast-high"
+            ),
+            "fast",
+            "Established Fast fallback behavior must retain the tier actually dispatched"
+        )
         XCTAssertEqual(
             CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
                 "gpt-5.3-codex-ultrafast",

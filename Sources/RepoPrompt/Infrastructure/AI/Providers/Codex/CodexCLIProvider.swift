@@ -252,6 +252,7 @@ final class CodexCLIProvider: AIProvider {
         var attempt = 0
         var delay = initialBackoff
         var activeModelIdentifier = requestedModelIdentifier
+        var activeServiceTier = serviceTier
         var didRetryBrokenServer = false
         var didRetryModelFallback = false
         var didRetryManagedAuthRecovery = false
@@ -268,7 +269,7 @@ final class CodexCLIProvider: AIProvider {
                         prompt: prompt,
                         requestedModelIdentifier: activeModelIdentifier,
                         fallbackReasoningEffort: fallbackReasoningEffort,
-                        serviceTier: serviceTier,
+                        serviceTier: activeServiceTier,
                         excludeServers: brokenServers,
                         appServerClient: appServerClient,
                         requestTimeout: defaultRequestTimeout,
@@ -321,6 +322,10 @@ final class CodexCLIProvider: AIProvider {
                        )
                     {
                         activeModelIdentifier = fallbackModel
+                        activeServiceTier = Self.fallbackServiceTier(
+                            currentServiceTier: activeServiceTier,
+                            attemptedExecutionModel: failure.attemptedExecutionModel
+                        )
                         didRetryModelFallback = true
                         continue
                     }
@@ -869,6 +874,14 @@ final class CodexCLIProvider: AIProvider {
                 serviceTier: resolvedServiceTier
             )
         )
+    }
+
+    static func fallbackServiceTier(
+        currentServiceTier: String?,
+        attemptedExecutionModel: String?
+    ) -> String? {
+        guard let attemptedExecutionModel else { return currentServiceTier }
+        return CodexModelSpecifier(raw: attemptedExecutionModel).serviceTier
     }
 
     private func buildBaseInstructions(from aiMessage: AIMessage) -> String {
