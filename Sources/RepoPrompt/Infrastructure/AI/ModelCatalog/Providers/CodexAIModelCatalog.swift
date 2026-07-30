@@ -29,16 +29,19 @@ enum CodexExperimentalUnsupportedTierPreferences {
     private static let acknowledgementKey = "CodexUltrafastPublicBetaAcknowledged"
     private static let visibilityKey = "CodexShowExperimentalUnsupportedTiers"
     private static let forcedVariantIDsKey = "CodexExperimentalForcedUltrafastVariantIDs"
+    private static let advertisedVariantIDsKey = "CodexCatalogAdvertisedUltrafastVariantIDs"
+    private static let revocationGenerationKey = "CodexExperimentalForcedUltrafastRevocationGeneration"
+    private static let authorityLock = NSLock()
+    #if DEBUG
+        nonisolated(unsafe) static var testAuthorityLockWillAcquire: (() -> Void)?
+    #endif
 
     static func state(defaults: UserDefaults = .standard) -> State {
-        State(
-            hasAcknowledgedPublicBeta: defaults.bool(forKey: acknowledgementKey),
-            showsExperimentalUnsupportedTiers: defaults.bool(forKey: visibilityKey)
-        )
+        authorityLock.withLock { State(hasAcknowledgedPublicBeta: defaults.bool(forKey: acknowledgementKey), showsExperimentalUnsupportedTiers: defaults.bool(forKey: visibilityKey)) }
     }
 
     static func acknowledgePublicBeta(defaults: UserDefaults = .standard) {
-        defaults.set(true, forKey: acknowledgementKey)
+        authorityLock.withLock { defaults.set(true, forKey: acknowledgementKey) }
     }
 
     @discardableResult
@@ -46,11 +49,21 @@ enum CodexExperimentalUnsupportedTierPreferences {
         _ enabled: Bool,
         defaults: UserDefaults = .standard
     ) -> Bool {
-        guard !enabled || state(defaults: defaults).hasAcknowledgedPublicBeta else {
-            return false
+        authorityLock.withLock {
+            guard !enabled || defaults.bool(forKey: acknowledgementKey) else { return false }
+            if enabled != defaults.bool(forKey: visibilityKey) {
+                defaults.set(defaults.integer(forKey: revocationGenerationKey) + 1, forKey: revocationGenerationKey)
+            }
+            defaults.set(enabled, forKey: visibilityKey)
+            return true
         }
-        defaults.set(enabled, forKey: visibilityKey)
-        return true
+    }
+
+    static func revocationGeneration(defaults: UserDefaults = .standard) -> Int {
+        #if DEBUG
+            testAuthorityLockWillAcquire?()
+        #endif
+        return authorityLock.withLock { defaults.integer(forKey: revocationGenerationKey) }
     }
 
     static func resettingUnsupportedSelection(
@@ -97,7 +110,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
         ) {
             guard !catalogAdvertisesUltrafast else { return rawModel }
         } else {
-            guard forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased()) else {
+            guard isKnownForcedOverride(rawModel, defaults: defaults) else {
                 return rawModel
             }
         }
@@ -110,34 +123,40 @@ enum CodexExperimentalUnsupportedTierPreferences {
 
     static func executionModelRaw(
         _ rawModel: String,
+        requestRevocationGeneration: Int? = nil,
         defaults: UserDefaults = .standard
     ) -> String {
-        guard !state(defaults: defaults).isEnabled,
-              forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased())
-        else {
+        guard isKnownForcedOverride(rawModel, defaults: defaults) else {
             return rawModel
         }
-        return resettingUnsupportedModel(rawModel, records: [], defaults: defaults)
+        guard hasExecutionAuthority(requestRevocationGeneration, defaults: defaults) else {
+            return resettingUnsupportedModel(rawModel, records: [], defaults: defaults)
+        }
+        return rawModel
     }
 
     static func isKnownForcedOverride(
         _ rawModel: String,
         defaults: UserDefaults = .standard
     ) -> Bool {
-        forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased())
+        let forced = forcedVariantIDs(defaults: defaults)
+        return forced.contains(rawModel.lowercased())
+            || forced.contains(
+                CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: rawModel).lowercased()
+            )
     }
 
     static func executionServiceTier(
         model: String?,
         reasoningEffort: String?,
         serviceTier: String?,
+        requestRevocationGeneration: Int? = nil,
         defaults: UserDefaults = .standard
     ) -> String? {
         guard let serviceTier,
               serviceTier.caseInsensitiveCompare(
                   CodexServiceTierVariantCatalog.ultrafastServiceTier
               ) == .orderedSame,
-              !state(defaults: defaults).isEnabled,
               let model
         else {
             return serviceTier
@@ -154,18 +173,31 @@ enum CodexExperimentalUnsupportedTierPreferences {
         }) == true || isKnownForcedOverride(collapsed, defaults: defaults) else {
             return serviceTier
         }
-        return nil
+        guard hasExecutionAuthority(requestRevocationGeneration, defaults: defaults) else { return nil }
+        return serviceTier
+    }
+
+    private static func hasExecutionAuthority(_ requestGeneration: Int?, defaults: UserDefaults) -> Bool {
+        authorityLock.withLock {
+            let generation = defaults.integer(forKey: revocationGenerationKey)
+            let enabled = defaults.bool(forKey: acknowledgementKey) && defaults.bool(forKey: visibilityKey)
+            return enabled && requestGeneration.map { $0 == generation } != false
+        }
     }
 
     static func recordServiceTierProvenance(
         options: [CodexDynamicModelOption],
         defaults: UserDefaults = .standard
     ) {
+        guard !options.isEmpty else { return }
         var forced = forcedVariantIDs(defaults: defaults)
+        let advertised = Set(
+            options.filter { $0.serviceTierSupport == .catalogAdvertised }
+                .flatMap { [$0.id.lowercased(), CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: $0.id).lowercased()] }
+        )
+        forced.formUnion(Set(defaults.stringArray(forKey: advertisedVariantIDsKey) ?? []).subtracting(advertised))
         for option in options where option.serviceTier != nil {
-            let collapsedID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(
-                for: option.id
-            ).lowercased()
+            let collapsedID = CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: option.id).lowercased()
             switch option.serviceTierSupport {
             case .forcedExperimentalOverride:
                 forced.insert(option.id.lowercased())
@@ -178,6 +210,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
             }
         }
         defaults.set(Array(forced).sorted(), forKey: forcedVariantIDsKey)
+        defaults.set(Array(advertised).sorted(), forKey: advertisedVariantIDsKey)
     }
 
     private static func forcedVariantIDs(defaults: UserDefaults) -> Set<String> {

@@ -236,6 +236,7 @@ extension AgentModeViewModel {
             var model: String?
             var reasoningEffort: String?
             var serviceTier: String?
+            var unsupportedTierRevocationGeneration: Int?
             var attachmentReservationID: UUID?
             var expectedTurnID: String?
             var retryAttempted: Bool = false
@@ -386,7 +387,8 @@ extension AgentModeViewModel {
             let taggedFileAttachments: [AgentTaggedFileAttachment]
             let model: String?
             let reasoningEffort: String?
-            let serviceTier: String?
+            var serviceTier: String?
+            let unsupportedTierRevocationGeneration: Int?
             let attachmentReservationID: UUID?
             let optimisticUserItemID: UUID?
             let draftText: String

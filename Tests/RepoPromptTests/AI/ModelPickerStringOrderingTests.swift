@@ -3,6 +3,19 @@ import XCTest
 @_spi(TestSupport) @testable import RepoPromptApp
 
 final class ModelPickerStringOrderingTests: XCTestCase {
+    private final class TransitionObservingUserDefaults: UserDefaults {
+        var onNextGenerationWrite: (() -> Void)?
+
+        override func set(_ value: Any?, forKey defaultName: String) {
+            super.set(value, forKey: defaultName)
+            guard defaultName == "CodexExperimentalForcedUltrafastRevocationGeneration",
+                  let onNextGenerationWrite
+            else { return }
+            self.onNextGenerationWrite = nil
+            onNextGenerationWrite()
+        }
+    }
+
     func testScalarOrderingUsesAsciiFoldThenRawScalarTieBreak() {
         XCTAssertEqual(
             ModelPickerStringOrdering.compare("GPT-5", "gpt-5", caseInsensitiveASCII: true),
@@ -458,9 +471,9 @@ final class ModelPickerStringOrderingTests: XCTestCase {
     }
 
     @MainActor
-    func testExperimentalUnsupportedUltrafastRequiresAcknowledgementAndStaysMarkedForced() throws {
+    func testExperimentalUnsupportedUltrafastRequiresAcknowledgementAndStaysMarkedForced() async throws {
         let suiteName = "ModelPickerStringOrderingTests.UnsupportedUltrafast.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = try XCTUnwrap(TransitionObservingUserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let advertisedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
@@ -548,12 +561,43 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertEqual(advertised.serviceTierSupport, .catalogAdvertised)
         XCTAssertFalse(advertised.displayName.contains("Experimental Override"))
 
+        _ = CodexDynamicModelMapper.options(
+            from: [],
+            includeExperimentalUnsupportedTiers: false,
+            provenanceDefaults: defaults
+        )
+        XCTAssertFalse(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(advertised.id, defaults: defaults),
+            "A transient empty catalog must preserve advertised provenance"
+        )
+
+        let withdrawnAdvertisedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "gpt-5.6-sol",
+            "model": "gpt-5.6-sol",
+            "displayName": "GPT-5.6 Sol",
+            "description": "Ultrafast withdrawn",
+            "isDefault": true,
+            "supportedReasoningEfforts": [["reasoningEffort": "high", "description": "High effort"]],
+            "defaultReasoningEffort": "high"
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [withdrawnAdvertisedModel],
+            includeExperimentalUnsupportedTiers: false,
+            provenanceDefaults: defaults
+        )
+
         let forced = try XCTUnwrap(enabledOptions.first { $0.id == "codex-auto-review-ultrafast" })
         XCTAssertEqual(forced.serviceTier, "ultrafast")
         XCTAssertNil(forced.reasoningEffort)
         XCTAssertEqual(forced.serviceTierSupport, .forcedExperimentalOverride)
         XCTAssertTrue(forced.displayName.contains("Experimental Override"))
         XCTAssertTrue(forced.description.contains("not advertised"))
+        let collapsedForced = try XCTUnwrap(
+            CodexAgentModeCoordinator.test_collapseCodexModelOptions([
+                option(raw: forced.id, displayName: forced.displayName)
+            ]).first
+        )
+        XCTAssertTrue(collapsedForced.displayName.contains("Experimental Override"))
 
         let forcedFallbackEnabled = try XCTUnwrap(
             enabledOptions.first { $0.id == "gpt-5.3-codex-ultrafast-high" }
@@ -565,6 +609,90 @@ final class ModelPickerStringOrderingTests: XCTestCase {
                 defaults: defaults
             )
         )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            ),
+            forcedFallbackEnabled.id,
+            "Enabled forced provenance must preserve the selected tiered model"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "ultrafast",
+            "Enabled forced provenance must preserve the exact service tier"
+        )
+        let missingModel = "model_not_found: requested model gpt-5.3-codex does not exist"
+        XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: "gpt-5.3-codex-high",
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "The existing non-tiered compatibility fallback must remain unchanged"
+        )
+        XCTAssertNil(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: forcedFallbackEnabled.id,
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "Forced service-tier selections must surface rejection without fallback"
+        )
+        XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: "gpt-5.3-codex-fast-high",
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "Established non-forced tier compatibility fallback must remain unchanged"
+        )
+
+        let specifier = CodexModelSpecifier(raw: forced.id)
+        XCTAssertEqual(specifier.baseModel, "codex-auto-review")
+        XCTAssertNil(specifier.reasoningEffort)
+        XCTAssertEqual(specifier.serviceTier, "ultrafast")
+        XCTAssertEqual(specifier.cliModelArgs, ["--model", "codex-auto-review"])
+        XCTAssertTrue(specifier.cliReasoningConfigArgs.isEmpty)
+        XCTAssertEqual(specifier.cliServiceTierConfigArgs, ["-c", "service_tier=ultrafast"])
+        XCTAssertEqual(specifier.appServerServiceTierParam, "ultrafast")
+
+        let execArguments = CodexExecAgentProvider.buildCodexExecArguments(
+            selectedModelString: forced.id,
+            serverEntries: [],
+            brokenServers: [],
+            unsupportedTierDefaults: defaults
+        ).args
+        XCTAssertTrue(
+            zip(execArguments, execArguments.dropFirst()).contains {
+                $0 == "-c" && $1 == "service_tier=ultrafast"
+            }
+        )
+        XCTAssertFalse(execArguments.contains { $0.contains("model_reasoning_effort") })
+
+        let rejection = "service tier ultrafast is unavailable for codex-auto-review"
+        XCTAssertNil(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: forced.id,
+                errorDetail: rejection
+            )
+        )
+        XCTAssertEqual(
+            CodexExecAgentProvider.processFailureError(
+                exitCode: 1,
+                stderr: rejection,
+                timedOut: false
+            ).localizedDescription,
+            rejection
+        )
+
         XCTAssertEqual(
             CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
                 "codex-auto-review-ultrafast",
@@ -610,6 +738,8 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "Missing catalog provenance must preserve tiered selections conservatively"
         )
 
+        let preDisableRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
         XCTAssertTrue(
             CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
                 false,
@@ -621,6 +751,19 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertFalse(reloadedState.showsExperimentalUnsupportedTiers)
         XCTAssertFalse(reloadedState.isEnabled)
         XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(advertised.id, defaults: defaults),
+            "gpt-5.6-sol-high",
+            "A persisted advertised selection must fail closed when the catalog withdraws Ultrafast"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.6-sol",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
             CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
                 forcedFallbackEnabled.id,
                 records: [],
@@ -628,6 +771,173 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "gpt-5.3-codex-high",
             "Durable forced provenance must survive a missing catalog record"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Disabled forced selections must be non-executable at the wire boundary"
+        )
+        XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: forcedFallbackEnabled.id,
+                attemptedExecutionModel: CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                    forcedFallbackEnabled.id,
+                    defaults: defaults
+                ),
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "A disabled forced selection dispatched without its tier must retain the established base-model fallback"
+        )
+        XCTAssertNil(
+            CodexCLIProvider.fallbackServiceTier(
+                currentServiceTier: "ultrafast",
+                attemptedExecutionModel: "gpt-5.3-codex-high"
+            ),
+            "The fallback retry must not revive a forced tier omitted by the failed wire attempt"
+        )
+        XCTAssertEqual(
+            CodexCLIProvider.fallbackServiceTier(
+                currentServiceTier: "fast",
+                attemptedExecutionModel: "gpt-5.3-codex-fast-high"
+            ),
+            "fast",
+            "Established Fast fallback behavior must retain the tier actually dispatched"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "gpt-5.3-codex-ultrafast",
+                defaults: defaults
+            ),
+            "gpt-5.3-codex",
+            "Collapsed Agent Mode selections must retain durable forced provenance"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "Queued turns must drop a disabled forced tier immediately before dispatch"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "fast",
+                defaults: defaults
+            ),
+            "fast"
+        )
+        let disabledEntryGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+        let captureAtLockBoundary = DispatchSemaphore(value: 0)
+        CodexExperimentalUnsupportedTierPreferences.testAuthorityLockWillAcquire = {
+            captureAtLockBoundary.signal()
+        }
+        defer { CodexExperimentalUnsupportedTierPreferences.testAuthorityLockWillAcquire = nil }
+        var concurrentCapture: Task<(generation: Int, enabled: Bool), Never>?
+        defaults.onNextGenerationWrite = {
+            concurrentCapture = Task.detached {
+                let generation = CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+                return (generation, CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults).isEnabled)
+            }
+            XCTAssertEqual(captureAtLockBoundary.wait(timeout: .now() + 1), .success)
+        }
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        XCTAssertGreaterThan(
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults),
+            disabledEntryGeneration,
+            "Enabling must invalidate requests captured while unsupported tiers were disabled"
+        )
+        let capture = await concurrentCapture?.value
+        XCTAssertEqual(capture?.generation, CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults))
+        XCTAssertEqual(capture?.enabled, true, "A capture attempted mid-transition must return only after enable commits")
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                requestRevocationGeneration: disabledEntryGeneration,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                requestRevocationGeneration: disabledEntryGeneration,
+                defaults: defaults
+            )
+        )
+        CodexExperimentalUnsupportedTierPreferences.recordServiceTierProvenance(
+            options: [
+                .init(
+                    id: "gpt-5.3-codex-ultrafast-high",
+                    displayName: "Ultrafast High",
+                    description: "",
+                    isDefault: false,
+                    isReasoningDefault: false,
+                    baseID: "gpt-5.3-codex",
+                    reasoningEffort: .high,
+                    serviceTier: "ultrafast",
+                    serviceTierSupport: .catalogAdvertised
+                ),
+                .init(
+                    id: "gpt-5.3-codex-ultrafast",
+                    displayName: "Ultrafast",
+                    description: "",
+                    isDefault: false,
+                    isReasoningDefault: false,
+                    baseID: "gpt-5.3-codex",
+                    reasoningEffort: nil,
+                    serviceTier: "ultrafast",
+                    serviceTierSupport: .forcedExperimentalOverride
+                )
+            ],
+            defaults: defaults
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                requestRevocationGeneration: preDisableRevocationGeneration,
+                defaults: defaults
+            ),
+            "Re-enabling must not revive a forced tier captured before the intervening disable"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "gpt-5.3-codex-ultrafast-high",
+                requestRevocationGeneration: preDisableRevocationGeneration,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Collapsed forced provenance must revoke expanded direct Exec variants"
+        )
+        let revokedExecArguments = CodexExecAgentProvider.buildCodexExecArguments(
+            selectedModelString: forcedFallbackEnabled.id,
+            serverEntries: [],
+            brokenServers: [],
+            requestRevocationGeneration: preDisableRevocationGeneration,
+            unsupportedTierDefaults: defaults
+        ).args
+        XCTAssertFalse(
+            zip(revokedExecArguments, revokedExecArguments.dropFirst()).contains {
+                $0 == "-c" && $1 == "service_tier=ultrafast"
+            },
+            "Direct Exec must not revive a forced tier captured before disablement"
         )
     }
 
@@ -639,6 +949,108 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertFalse(BestPracticeProfiles.all.compactMap(\.agentModel).contains(.gpt56SolMax))
         XCTAssertFalse(BestPracticeProfiles.all.compactMap(\.agentModel).contains(.gpt56SolUltra))
         XCTAssertFalse(BestPracticeProfiles.codexVsOpenAIExplanation.contains("Sol XHigh for ChatGPT"))
+    }
+
+    @MainActor
+    func testRestoredCodexSelectionNormalizesDisabledForcedTierAndPreservesSupportedVariants() throws {
+        let suiteName = "ModelPickerStringOrderingTests.RestoredUnsupportedUltrafast.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let records = [
+            CodexDynamicModelRecord(
+                id: "codex-auto-review",
+                model: "codex-auto-review",
+                displayName: "Codex Auto Review",
+                description: "Automated review",
+                isDefault: false
+            ),
+            CodexDynamicModelRecord(
+                id: "gpt-5.6-sol",
+                model: "gpt-5.6-sol",
+                displayName: "GPT-5.6 Sol",
+                description: "Frontier coding model",
+                isDefault: true,
+                serviceTiers: [
+                    .init(id: "ultrafast", name: "Ultrafast", description: "Lowest latency")
+                ]
+            )
+        ]
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: defaults
+        )
+
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "codex-auto-review-ultrafast",
+                defaults: defaults
+            ),
+            "codex-auto-review"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "codex-auto-review-ultrafast",
+                defaults: defaults
+            ),
+            "codex-auto-review"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "codex-auto-review",
+                reasoningEffort: nil,
+                serviceTier: "ultrafast",
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                "gpt-5.6-sol-ultrafast",
+                records: records,
+                defaults: defaults
+            ),
+            "gpt-5.6-sol-ultrafast"
+        )
+
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: defaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "codex-auto-review-ultrafast",
+                defaults: defaults
+            ),
+            "codex-auto-review-ultrafast"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "codex-auto-review-ultrafast",
+                defaults: defaults
+            ),
+            "codex-auto-review-ultrafast"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "codex-auto-review",
+                reasoningEffort: nil,
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "ultrafast"
+        )
     }
 
     func testSentryTelemetryModelFamilyIncludesGpt56() {

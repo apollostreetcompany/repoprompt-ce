@@ -2094,6 +2094,77 @@ final class CodexAgentModeCoordinatorLivenessTests: XCTestCase {
         XCTAssertTrue(session.codexFallbackQueue.isEmpty)
     }
 
+    func testActiveCodexNativeSendRevocationDuringDrainUsesRequestEntryGeneration() async throws {
+        let suiteName = "CodexAgentModeCoordinatorLivenessTests.\(#function).\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: defaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        CodexExperimentalUnsupportedTierPreferences.recordServiceTierProvenance(
+            options: [.init(
+                id: "codex-auto-review-ultrafast",
+                displayName: "Auto Review (Ultrafast)",
+                description: "Forced test override",
+                isDefault: false,
+                isReasoningDefault: false,
+                baseID: "codex-auto-review",
+                reasoningEffort: nil,
+                serviceTier: "ultrafast",
+                serviceTierSupport: .forcedExperimentalOverride
+            )],
+            defaults: defaults
+        )
+
+        let drainGate = LivenessSnapshotReadGate()
+        let controller = LivenessFakeCodexController(snapshot: .active(activeFlags: []))
+        let viewModel = makeViewModel(
+            controller: controller,
+            drain: { _, _ in
+                await drainGate.wait()
+                return true
+            },
+            preferenceDefaults: defaults
+        )
+        let session = preparedCodexSession(in: viewModel, controller: controller)
+        session.selectedModelRaw = "codex-auto-review-ultrafast"
+        let requestEntryGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
+
+        let sendTask = Task {
+            await viewModel.test_codexCoordinator.sendCodexNativeMessage(
+                session: session,
+                text: "hello",
+                attachments: []
+            )
+        }
+        await drainGate.waitUntilWaiting()
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                false,
+                defaults: defaults
+            )
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        drainGate.release()
+
+        let outcome = await sendTask.value
+        XCTAssertEqual(outcome, .sent)
+        let pendingRetry = try XCTUnwrap(session.codexPendingAuthRetryTurn)
+        XCTAssertEqual(pendingRetry.unsupportedTierRevocationGeneration, requestEntryGeneration)
+        XCTAssertEqual(pendingRetry.model, "codex-auto-review")
+        XCTAssertNil(pendingRetry.serviceTier)
+    }
+
     func testComposerActiveSendDrainRejectionRemovesOnlyOptimisticBubbleAndRestoresFullComposerState() async throws {
         let drainGate = LivenessSnapshotReadGate()
         let controller = LivenessFakeCodexController(snapshot: .active(activeFlags: []))
@@ -2700,6 +2771,7 @@ final class CodexAgentModeCoordinatorLivenessTests: XCTestCase {
     private func makeViewModel(
         controller: LivenessFakeCodexController,
         drain: AgentModeViewModel.CodexAgentRunWaitDrain? = nil,
+        preferenceDefaults: UserDefaults = .standard,
         watchdogProbeThreshold: TimeInterval = 0.02,
         watchdogRecoveryThreshold: TimeInterval = 0.06
     ) -> AgentModeViewModel {
@@ -2708,7 +2780,8 @@ final class CodexAgentModeCoordinatorLivenessTests: XCTestCase {
             testCodexActiveAgentRunWaitDrain: drain,
             testCodexStallWatchdogPollIntervalNanos: 10_000_000,
             testCodexStallWatchdogProbeThreshold: watchdogProbeThreshold,
-            testCodexStallWatchdogRecoveryThreshold: watchdogRecoveryThreshold
+            testCodexStallWatchdogRecoveryThreshold: watchdogRecoveryThreshold,
+            testCodexPreferenceDefaults: preferenceDefaults
         )
         viewModel.test_initializeRunService()
         return viewModel

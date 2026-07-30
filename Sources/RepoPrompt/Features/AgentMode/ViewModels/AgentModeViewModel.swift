@@ -1563,6 +1563,11 @@ final class AgentModeViewModel: ObservableObject {
 
         // Restore last-used agent and model so new sessions default to the user's previous choice.
         restoreLastUsedAgentSelectionIfNeeded()
+        if !CodexExperimentalUnsupportedTierPreferences.state().isEnabled {
+            normalizeDisabledCodexExperimentalUnsupportedTierSelections(
+                records: CodexDynamicModelStore.load()
+            )
+        }
 
         setupObservers()
         updateDynamicModelPolling(startCursorPolling: false)
@@ -1632,6 +1637,7 @@ final class AgentModeViewModel: ObservableObject {
             testCodexStallWatchdogRecoveryThreshold: TimeInterval? = nil,
             testCodexStallWatchdogInactivityThreshold: TimeInterval? = nil,
             testCodexTransportClosedRecoveryGraceInterval: TimeInterval? = nil,
+            testCodexPreferenceDefaults: UserDefaults = .standard,
             testUsesProductionAgentDefaultsAndModelPolling: Bool = false
         ) {
             windowID = testWindowID
@@ -1707,6 +1713,7 @@ final class AgentModeViewModel: ObservableObject {
                 stallWatchdogProbeThreshold: testWatchdogProbeThreshold,
                 stallWatchdogRecoveryThreshold: testWatchdogRecoveryThreshold,
                 transportClosedRecoveryGraceInterval: testCodexTransportClosedRecoveryGraceInterval ?? 1.5,
+                preferenceDefaults: testCodexPreferenceDefaults,
                 initialLastUsedReasoningEffort: CodexAgentToolPreferences.lastUsedReasoningEffort(),
                 initialLastUsedReasoningEffortsByModelSlug: CodexAgentToolPreferences.lastUsedReasoningEffortsByModelSlug()
             )
@@ -2272,6 +2279,18 @@ final class AgentModeViewModel: ObservableObject {
     }
 
     private func setupObservers() {
+        NotificationCenter.default.publisher(for: .codexExperimentalUnsupportedTiersDidChange)
+            .sink { [weak self] notification in
+                guard let self,
+                      !CodexExperimentalUnsupportedTierPreferences.state().isEnabled
+                else {
+                    return
+                }
+                let records = notification.userInfo?["records"] as? [CodexDynamicModelRecord]
+                    ?? CodexDynamicModelStore.load()
+                normalizeDisabledCodexExperimentalUnsupportedTierSelections(records: records)
+            }
+            .store(in: &cancellables)
         guard let promptManager else { return }
         installPromptManagerCascadeResolvers(promptManager)
 
@@ -2363,6 +2382,112 @@ final class AgentModeViewModel: ObservableObject {
                 self?.revalidateSelectedCustomWorkflows()
             }
             .store(in: &cancellables)
+    }
+
+    private func normalizeDisabledCodexExperimentalUnsupportedTierSelections(records: [CodexDynamicModelRecord]) {
+        let codexRaw = AgentProviderKind.codexExec.rawValue
+        var lastUsed = UserDefaults.standard.dictionary(
+            forKey: Self.lastUsedModelsByAgentKey
+        ) as? [String: String] ?? [:]
+        if let raw = lastUsed[codexRaw] {
+            let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                raw,
+                records: records
+            )
+            if next != raw {
+                lastUsed[codexRaw] = next
+                UserDefaults.standard.set(lastUsed, forKey: Self.lastUsedModelsByAgentKey)
+            }
+        }
+        var topLevelSelectionChanged = false
+        if selectedAgent == .codexExec {
+            let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                selectedModelRaw,
+                records: records
+            )
+            if next != selectedModelRaw {
+                isRestoringState = true
+                selectedModelRaw = next
+                isRestoringState = false
+                topLevelSelectionChanged = true
+            }
+        }
+        var activeSelectionChanged = false
+        for session in sessions.values where session.selectedAgent == .codexExec {
+            var sessionChanged = false
+            let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                session.selectedModelRaw,
+                records: records
+            )
+            if next != session.selectedModelRaw {
+                session.selectedModelRaw = next
+                sessionChanged = true
+                activeSelectionChanged = activeSelectionChanged || session === activeSession
+            }
+            for index in session.codexFallbackQueue.indices {
+                let nextTier = Self.normalizedPendingCodexServiceTier(
+                    model: session.codexFallbackQueue[index].model,
+                    reasoningEffort: session.codexFallbackQueue[index].reasoningEffort,
+                    serviceTier: session.codexFallbackQueue[index].serviceTier
+                )
+                if nextTier != session.codexFallbackQueue[index].serviceTier {
+                    session.codexFallbackQueue[index].serviceTier = nextTier
+                    sessionChanged = true
+                }
+            }
+            if var inFlight = session.codexFallbackDispatchInFlight {
+                let nextTier = Self.normalizedPendingCodexServiceTier(
+                    model: inFlight.model,
+                    reasoningEffort: inFlight.reasoningEffort,
+                    serviceTier: inFlight.serviceTier
+                )
+                if nextTier != inFlight.serviceTier {
+                    inFlight.serviceTier = nextTier
+                    session.codexFallbackDispatchInFlight = inFlight
+                    sessionChanged = true
+                }
+            }
+            if var pendingAuthRetry = session.codexPendingAuthRetryTurn {
+                let nextTier = Self.normalizedPendingCodexServiceTier(
+                    model: pendingAuthRetry.model,
+                    reasoningEffort: pendingAuthRetry.reasoningEffort,
+                    serviceTier: pendingAuthRetry.serviceTier
+                )
+                if nextTier != pendingAuthRetry.serviceTier {
+                    pendingAuthRetry.serviceTier = nextTier
+                    session.codexPendingAuthRetryTurn = pendingAuthRetry
+                    sessionChanged = true
+                }
+            }
+            guard sessionChanged else { continue }
+            session.isDirty = true
+            scheduleSave(for: session.tabID)
+        }
+        if activeSelectionChanged, let activeSession {
+            isRestoringState = true
+            selectedModelRaw = activeSession.selectedModelRaw
+            isRestoringState = false
+        }
+        if activeSelectionChanged || topLevelSelectionChanged {
+            syncAllActiveUIState()
+        }
+    }
+
+    private static func normalizedDisabledCodexExperimentalUnsupportedTierModel(_ rawModel: String, records: [CodexDynamicModelRecord]) -> String {
+        CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+            rawModel,
+            records: records,
+            defaults: .standard
+        )
+    }
+
+    private static func normalizedPendingCodexServiceTier(model: String?, reasoningEffort: String?, serviceTier: String?) -> String? {
+        CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+            model: model,
+            reasoningEffort: reasoningEffort,
+            serviceTier: serviceTier,
+            defaults: .standard
+        )
     }
 
     private func installPromptManagerCascadeResolvers(_ promptManager: PromptViewModel) {

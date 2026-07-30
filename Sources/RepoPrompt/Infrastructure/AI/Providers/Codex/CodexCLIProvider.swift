@@ -4,6 +4,7 @@ final class CodexCLIProvider: AIProvider {
     private struct StreamAttemptFailure: Error {
         let underlying: Error
         let emittedOutput: Bool
+        let attemptedExecutionModel: String?
     }
 
     private actor TurnTimeoutState {
@@ -31,6 +32,7 @@ final class CodexCLIProvider: AIProvider {
     private let appServerReadyHook: (() async throws -> Void)?
     private let sessionControllerFactory: ((Set<String>, TimeInterval) -> CodexSessionControlling)?
     private let authRecovery: any CodexManagedAuthRecovering
+    private let unsupportedTierDefaults: UserDefaults
     private let initialBackoff: TimeInterval = 1.0
     private let maxBackoff: TimeInterval = 8.0
     private let reminderBlock = """
@@ -51,6 +53,7 @@ final class CodexCLIProvider: AIProvider {
         logCollector: CLIProcessLogCollector? = nil,
         appServerReadyHook: (() async throws -> Void)? = nil,
         authRecovery: any CodexManagedAuthRecovering = CodexManagedAuthRecoveryService.shared,
+        unsupportedTierDefaults: UserDefaults = .standard,
         sessionControllerFactory: ((Set<String>, TimeInterval) -> CodexSessionControlling)? = nil
     ) {
         self.workingDirectory = workingDirectory
@@ -60,6 +63,7 @@ final class CodexCLIProvider: AIProvider {
         self.maxRetries = maxRetries ?? 2
         self.appServerReadyHook = appServerReadyHook
         self.authRecovery = authRecovery
+        self.unsupportedTierDefaults = unsupportedTierDefaults
         self.sessionControllerFactory = sessionControllerFactory
         _ = logCollector
 
@@ -73,6 +77,10 @@ final class CodexCLIProvider: AIProvider {
         let requestedModelIdentifier = modelIdentifier(for: model)
         let fallbackReasoningEffort = model.defaultReasoningEffort
         let serviceTier = model.codexServiceTier
+        let selectionRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: unsupportedTierDefaults
+            )
 
         return AsyncThrowingStream { continuation in
             let streamID = UUID()
@@ -93,6 +101,7 @@ final class CodexCLIProvider: AIProvider {
                         requestedModelIdentifier: requestedModelIdentifier,
                         fallbackReasoningEffort: fallbackReasoningEffort,
                         serviceTier: serviceTier,
+                        selectionRevocationGeneration: selectionRevocationGeneration,
                         requestID: streamID,
                         continuation: continuation
                     )
@@ -245,12 +254,14 @@ final class CodexCLIProvider: AIProvider {
         requestedModelIdentifier: String?,
         fallbackReasoningEffort: String?,
         serviceTier: String?,
+        selectionRevocationGeneration: Int,
         requestID: UUID,
         continuation: AsyncThrowingStream<AIStreamResult, Error>.Continuation
     ) async throws {
         var attempt = 0
         var delay = initialBackoff
         var activeModelIdentifier = requestedModelIdentifier
+        var activeServiceTier = serviceTier
         var didRetryBrokenServer = false
         var didRetryModelFallback = false
         var didRetryManagedAuthRecovery = false
@@ -260,7 +271,6 @@ final class CodexCLIProvider: AIProvider {
             try Task.checkCancellation()
             attempt += 1
             let brokenServers = await CodexBrokenServersCache.shared.getAll()
-
             do {
                 try await withActiveRequestAppServerClient(id: requestID) { appServerClient in
                     try await runSingleStreamAttempt(
@@ -268,10 +278,11 @@ final class CodexCLIProvider: AIProvider {
                         prompt: prompt,
                         requestedModelIdentifier: activeModelIdentifier,
                         fallbackReasoningEffort: fallbackReasoningEffort,
-                        serviceTier: serviceTier,
+                        serviceTier: activeServiceTier,
                         excludeServers: brokenServers,
                         appServerClient: appServerClient,
                         requestTimeout: defaultRequestTimeout,
+                        selectionRevocationGeneration: selectionRevocationGeneration,
                         continuation: continuation
                     )
                 }
@@ -316,10 +327,16 @@ final class CodexCLIProvider: AIProvider {
                     if !didRetryModelFallback,
                        let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                            attemptedModel: activeModelIdentifier,
-                           errorDetail: detail
+                           attemptedExecutionModel: failure.attemptedExecutionModel,
+                           errorDetail: detail,
+                           defaults: unsupportedTierDefaults
                        )
                     {
                         activeModelIdentifier = fallbackModel
+                        activeServiceTier = Self.fallbackServiceTier(
+                            currentServiceTier: activeServiceTier,
+                            attemptedExecutionModel: failure.attemptedExecutionModel
+                        )
                         didRetryModelFallback = true
                         continue
                     }
@@ -367,6 +384,7 @@ final class CodexCLIProvider: AIProvider {
         excludeServers: Set<String>,
         appServerClient: CodexAppServerClient?,
         requestTimeout: TimeInterval,
+        selectionRevocationGeneration: Int,
         continuation: AsyncThrowingStream<AIStreamResult, Error>.Continuation
     ) async throws {
         let selection = appServerSelection(
@@ -393,6 +411,7 @@ final class CodexCLIProvider: AIProvider {
                     appServerClient: appServerClient,
                     requestTimeout: requestTimeout
                 )
+                controller.retainUnsupportedTierRevocationGeneration(selectionRevocationGeneration)
                 let sessionRef = try await controller.startOrResume(
                     existing: nil,
                     baseInstructions: baseInstructions,
@@ -531,8 +550,13 @@ final class CodexCLIProvider: AIProvider {
             await controller.shutdown()
             throw CancellationError()
         } catch {
+            let attemptedExecutionModel = await controller.lastDispatchedModelRaw()
             await controller.shutdown()
-            throw StreamAttemptFailure(underlying: error, emittedOutput: emittedOutput)
+            throw StreamAttemptFailure(
+                underlying: error,
+                emittedOutput: emittedOutput,
+                attemptedExecutionModel: attemptedExecutionModel
+            )
         }
     }
 
@@ -546,6 +570,10 @@ final class CodexCLIProvider: AIProvider {
         appServerClient: CodexAppServerClient?,
         requestTimeout: TimeInterval
     ) async throws -> String {
+        let selectionRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: unsupportedTierDefaults
+            )
         let selection = appServerSelection(
             requestedModelIdentifier: requestedModelIdentifier,
             fallbackReasoningEffort: fallbackReasoningEffort,
@@ -568,6 +596,7 @@ final class CodexCLIProvider: AIProvider {
                     appServerClient: appServerClient,
                     requestTimeout: requestTimeout
                 )
+                controller.retainUnsupportedTierRevocationGeneration(selectionRevocationGeneration)
                 _ = try await controller.startOrResume(
                     existing: nil,
                     baseInstructions: baseInstructions,
@@ -764,7 +793,7 @@ final class CodexCLIProvider: AIProvider {
         }
 
         let interactiveConfigOverrides = interactiveConfigOverrides(excludeServers: excludeServers)
-        let options = CodexNativeSessionController.Options(
+        var options = CodexNativeSessionController.Options(
             requestTimeout: requestTimeout,
             configOverridesProvider: { interactiveConfigOverrides },
             approvalPolicyProvider: { .never },
@@ -775,6 +804,7 @@ final class CodexCLIProvider: AIProvider {
             reasoningSummariesEnabledProvider: { false },
             computerUseEnabledProvider: { false }
         )
+        options.unsupportedTierDefaults = unsupportedTierDefaults
 
         return CodexNativeSessionController(
             client: appServerClient,
@@ -854,6 +884,11 @@ final class CodexCLIProvider: AIProvider {
             reasoningEffort: specifier.appServerEffortParam ?? fallbackReasoningEffort,
             serviceTier: specifier.appServerServiceTierParam ?? serviceTier
         )
+    }
+
+    static func fallbackServiceTier(currentServiceTier: String?, attemptedExecutionModel: String?) -> String? {
+        guard let attemptedExecutionModel else { return currentServiceTier }
+        return CodexModelSpecifier(raw: attemptedExecutionModel).serviceTier
     }
 
     private func buildBaseInstructions(from aiMessage: AIMessage) -> String {

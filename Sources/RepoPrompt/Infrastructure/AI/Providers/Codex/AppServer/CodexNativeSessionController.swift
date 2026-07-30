@@ -55,7 +55,9 @@ protocol CodexSessionControlling: AnyObject {
     var hasActiveThread: Bool { get }
     var events: AsyncStream<CodexNativeSessionController.Event> { get }
 
+    func lastDispatchedModelRaw() async -> String?
     func ensureEventsStreamReady()
+    func retainUnsupportedTierRevocationGeneration(_ generation: Int)
     func startOrResume(
         existing: CodexNativeSessionController.SessionRef?,
         baseInstructions: String
@@ -113,6 +115,11 @@ protocol CodexSessionControlling: AnyObject {
 }
 
 extension CodexSessionControlling {
+    func lastDispatchedModelRaw() async -> String? {
+        nil
+    }
+
+    func retainUnsupportedTierRevocationGeneration(_: Int) {}
     func cleanupConversation(_ handle: ProviderConversationCleanupHandle, action: ProviderConversationCleanupAction) async -> ProviderConversationCleanupOutcome {
         .unsupported(message: "Codex runtime has no local API for \(action.rawValue) cleanup of conversations.")
     }
@@ -559,6 +566,8 @@ final class CodexNativeSessionController {
         var goalSupportEnabledProvider: @MainActor () -> Bool = { false }
         var reasoningSummariesEnabledProvider: @MainActor () -> Bool = { false }
         var computerUseEnabledProvider: @MainActor () -> Bool = { false }
+        /// Defaults domain for dispatch-time forced tier resolution; tests inject an isolated suite.
+        var unsupportedTierDefaults: UserDefaults = .standard
 
         /// Fail-closed RepoPrompt MCP provisioning validator, applied by `startOrResume` only for a
         /// child that expects RepoPrompt MCP tools; throwing aborts the start before any process
@@ -699,9 +708,15 @@ final class CodexNativeSessionController {
     private var terminalFileChangeItemIDs: Set<String> = []
     private var commandExecutionMirrorStateByItemID: [String: CommandExecutionMirrorState] = [:]
     private var appServerRequestValueStyle: CodexAgentToolPreferences.AppServerRequestValueStyle = .configStyle
+    private var dispatchedModelRaw: String?
+    private var pendingSelectionRevocationGeneration: Int?
 
     var hasActiveThread: Bool {
         threadID?.isEmpty == false
+    }
+
+    func lastDispatchedModelRaw() async -> String? {
+        dispatchedModelRaw
     }
 
     private var notificationTask: Task<Void, Never>?
@@ -1142,6 +1157,10 @@ final class CodexNativeSessionController {
         )
     }
 
+    func retainUnsupportedTierRevocationGeneration(_ generation: Int) {
+        pendingSelectionRevocationGeneration = generation
+    }
+
     func startOrResume(
         existing: SessionRef?,
         baseInstructions: String,
@@ -1164,6 +1183,13 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> SessionRef {
+        if pendingSelectionRevocationGeneration == nil {
+            pendingSelectionRevocationGeneration =
+                CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                    defaults: options.unsupportedTierDefaults
+                )
+        }
+        let unsupportedTierRevocationGeneration = pendingSelectionRevocationGeneration
         let resumeThreadID: String? = try existing.map { sessionRef in
             let threadID = sessionRef.conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !threadID.isEmpty else {
@@ -1292,7 +1318,6 @@ final class CodexNativeSessionController {
                     if let model {
                         params["model"] = model
                     }
-                    Self.addServiceTier(serviceTier, to: &params)
                     if let executionDirectory = workspacePaths.executionDirectory {
                         params["cwd"] = executionDirectory
                     }
@@ -1308,6 +1333,20 @@ final class CodexNativeSessionController {
                         timeout: options.requestTimeout
                     ) { requestValueStyle in
                         var requestParams = params
+                        let executionServiceTier =
+                            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                                model: model,
+                                reasoningEffort: reasoningEffort,
+                                serviceTier: serviceTier,
+                                requestRevocationGeneration: unsupportedTierRevocationGeneration,
+                                defaults: options.unsupportedTierDefaults
+                            )
+                        dispatchedModelRaw = Self.executionModelRaw(
+                            model: model,
+                            reasoningEffort: reasoningEffort,
+                            serviceTier: executionServiceTier
+                        )
+                        Self.addServiceTier(executionServiceTier, to: &requestParams)
                         requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["approvalsReviewer"] = options.approvalReviewerProvider().appServerRequestValue
@@ -1318,7 +1357,6 @@ final class CodexNativeSessionController {
                     if let model {
                         params["model"] = model
                     }
-                    Self.addServiceTier(serviceTier, to: &params)
                     if let executionDirectory = workspacePaths.executionDirectory {
                         params["cwd"] = executionDirectory
                     }
@@ -1333,6 +1371,20 @@ final class CodexNativeSessionController {
                         timeout: options.requestTimeout
                     ) { requestValueStyle in
                         var requestParams = params
+                        let executionServiceTier =
+                            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                                model: model,
+                                reasoningEffort: reasoningEffort,
+                                serviceTier: serviceTier,
+                                requestRevocationGeneration: unsupportedTierRevocationGeneration,
+                                defaults: options.unsupportedTierDefaults
+                            )
+                        dispatchedModelRaw = Self.executionModelRaw(
+                            model: model,
+                            reasoningEffort: reasoningEffort,
+                            serviceTier: executionServiceTier
+                        )
+                        Self.addServiceTier(executionServiceTier, to: &requestParams)
                         requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["approvalsReviewer"] = options.approvalReviewerProvider().appServerRequestValue
@@ -1498,9 +1550,12 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> CodexTurnStartReceipt {
+        let unsupportedTierRevocationGeneration = pendingSelectionRevocationGeneration
+            ?? CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: options.unsupportedTierDefaults
+            )
         guard let threadID else { throw CodexAppServerClient.ClientError.invalidResponse }
         let input = try Self.turnInput(text: text, images: images)
-
         var params: [String: Any] = [
             "threadId": threadID,
             "input": input
@@ -1511,13 +1566,9 @@ final class CodexNativeSessionController {
         if let reasoningEffort {
             params["effort"] = reasoningEffort
         }
-        Self.addServiceTier(serviceTier, to: &params)
         if let executionDirectory = workspacePaths.executionDirectory {
             params["cwd"] = executionDirectory
         }
-        #if DEBUG
-            print("[CodexNativeSessionController] turn/start request model=\(String(describing: params["model"] ?? "default")) effort=\(String(describing: params["effort"] ?? "default")) serviceTier=\(String(describing: params["serviceTier"] ?? "missing")) threadID=\(threadID)")
-        #endif
         let sandboxMode = options.sandboxModeProvider()
         #if DEBUG
             let turnAcceptanceStartMS = AgentModePerfDiagnostics.timestampMSIfEnabled()
@@ -1530,6 +1581,23 @@ final class CodexNativeSessionController {
                 useDefaultTimeout: false
             ) { requestValueStyle in
                 var requestParams = params
+                let executionServiceTier =
+                    CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                        model: model,
+                        reasoningEffort: reasoningEffort,
+                        serviceTier: serviceTier,
+                        requestRevocationGeneration: unsupportedTierRevocationGeneration,
+                        defaults: options.unsupportedTierDefaults
+                    )
+                dispatchedModelRaw = Self.executionModelRaw(
+                    model: model,
+                    reasoningEffort: reasoningEffort,
+                    serviceTier: executionServiceTier
+                )
+                Self.addServiceTier(executionServiceTier, to: &requestParams)
+                #if DEBUG
+                    print("[CodexNativeSessionController] turn/start request model=\(String(describing: requestParams["model"] ?? "default")) effort=\(String(describing: requestParams["effort"] ?? "default")) serviceTier=\(String(describing: requestParams["serviceTier"] ?? "missing")) threadID=\(threadID)")
+                #endif
                 requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                 requestParams["approvalsReviewer"] = options.approvalReviewerProvider().appServerRequestValue
                 requestParams["sandboxPolicy"] = Self.appServerTurnSandboxPolicyPayload(
@@ -1553,6 +1621,7 @@ final class CodexNativeSessionController {
                     includeTransportGeneration: true
                 )
             #endif
+            pendingSelectionRevocationGeneration = nil
             return CodexTurnStartReceipt(provisionalSubmissionID: submissionID)
         } catch {
             #if DEBUG
@@ -8191,6 +8260,15 @@ final class CodexNativeSessionController {
         guard let serviceTier = serviceTier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !serviceTier.isEmpty else { return }
         params["serviceTier"] = serviceTier
+    }
+
+    private static func executionModelRaw(model: String?, reasoningEffort: String?, serviceTier: String?) -> String? {
+        guard var raw = model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let serviceTier, !serviceTier.isEmpty { raw += "-\(serviceTier)" }
+        if let reasoningEffort, !reasoningEffort.isEmpty {
+            raw += "-\(reasoningEffort)"
+        }
+        return raw
     }
 
     static func appServerTurnSandboxPolicyPayload(

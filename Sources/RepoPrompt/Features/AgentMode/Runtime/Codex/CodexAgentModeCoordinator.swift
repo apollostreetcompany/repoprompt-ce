@@ -1381,11 +1381,14 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 let isDefaultPlaceholder =
                     normalizedRaw.caseInsensitiveCompare(AgentModel.defaultModel.rawValue) == .orderedSame
                 order.append(key)
+                let experimentalOverrideSuffix = option.displayName.contains("(Experimental Override)")
+                    ? " (Experimental Override)"
+                    : ""
                 byRaw[key] = Collapsed(
                     rawValue: normalizedRaw,
                     displayName: isDefaultPlaceholder
                         ? AgentModel.defaultModel.displayName
-                        : Self.codexDisplayName(forBaseModel: normalizedRaw),
+                        : Self.codexDisplayName(forBaseModel: normalizedRaw) + experimentalOverrideSuffix,
                     description: option.description,
                     isPlaceholderDefault: option.isPlaceholderDefault,
                     isProviderDefault: option.isProviderDefault,
@@ -1567,7 +1570,18 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             return
         }
         let parsed = CodexModelSpecifier(raw: modelRaw)
-        let normalizedModel = Self.normalizedCodexSelectionModelRaw(from: modelRaw)
+        let normalized = Self.normalizedCodexSelectionModelRaw(from: modelRaw)
+        let normalizedModel = if CodexExperimentalUnsupportedTierPreferences
+            .state(defaults: preferenceDefaults).isEnabled
+        {
+            normalized
+        } else {
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                normalized,
+                records: CodexDynamicModelStore.load(defaults: preferenceDefaults),
+                defaults: preferenceDefaults
+            )
+        }
         session.selectedModelRaw = normalizedModel
         session.selectedReasoningEffortRaw =
             CodexReasoningEffort.parse(agentSession.agentReasoningEffort)?.rawValue
@@ -1879,10 +1893,16 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
     }
 
     func effectiveCodexSelection(
-        for session: AgentModeViewModel.TabSession
+        for session: AgentModeViewModel.TabSession,
+        requestRevocationGeneration: Int? = nil
     ) -> (model: String?, reasoningEffort: String?, serviceTier: String?) {
-        let parsed = CodexModelSpecifier(raw: session.selectedModelRaw)
-        let normalizedModel = Self.normalizedCodexSelectionModelRaw(from: session.selectedModelRaw)
+        let executionModelRaw = CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+            session.selectedModelRaw,
+            requestRevocationGeneration: requestRevocationGeneration,
+            defaults: preferenceDefaults
+        )
+        let parsed = CodexModelSpecifier(raw: executionModelRaw)
+        let normalizedModel = Self.normalizedCodexSelectionModelRaw(from: executionModelRaw)
         let normalizedSpecifier = CodexModelSpecifier(raw: normalizedModel)
         let options = reasoningEffortOptions(forModelRaw: normalizedModel, agentKind: .codexExec)
         let defaultEffort = defaultReasoningEffort(forModelRaw: normalizedModel, agentKind: .codexExec)
@@ -2337,6 +2357,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         text: String,
         images: [AgentImageAttachment],
         selection: (model: String?, reasoningEffort: String?, serviceTier: String?),
+        requestRevocationGeneration: Int,
         attachmentReservationID: UUID?,
         reason: CodexTurnFallbackDecision,
         controller: any CodexSessionControlling
@@ -2361,6 +2382,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             model: selection.model,
             reasoningEffort: selection.reasoningEffort,
             serviceTier: selection.serviceTier,
+            unsupportedTierRevocationGeneration: requestRevocationGeneration,
             attachmentReservationID: attachmentReservationID,
             optimisticUserItemID: submission.optimisticUserItemID,
             draftText: submission.draftText,
@@ -2541,6 +2563,9 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             return
         }
         do {
+            if let generation = head.unsupportedTierRevocationGeneration {
+                controller.retainUnsupportedTierRevocationGeneration(generation)
+            }
             _ = try await controller.startUserTurn(
                 text: head.providerText,
                 images: head.images,
@@ -3051,6 +3076,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         model: String?,
         reasoningEffort: String?,
         serviceTier: String?,
+        requestRevocationGeneration: Int,
         allowMissingRolloutFallback: Bool
     ) async throws -> CodexNativeSessionStartResult {
         guard let controller else {
@@ -3061,6 +3087,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             )
         }
         do {
+            controller.retainUnsupportedTierRevocationGeneration(requestRevocationGeneration)
             let ref = try await controller.startOrResume(
                 existing: existingRef,
                 baseInstructions: baseInstructions,
@@ -3080,6 +3107,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 throw error
             }
             logCodex("[AgentModeVM][CodexReconnect] resume failed due to missing rollout path; retrying with a fresh thread start")
+            controller.retainUnsupportedTierRevocationGeneration(requestRevocationGeneration)
             let ref = try await controller.startOrResume(
                 existing: nil,
                 baseInstructions: baseInstructions,
@@ -4291,7 +4319,8 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             session: session,
             policyAlreadyInstalled: false,
             allowMissingRolloutFallback: false,
-            allowResumeTimeoutFallback: false
+            allowResumeTimeoutFallback: false,
+            requestRevocationGeneration: pendingTurn.unsupportedTierRevocationGeneration
         )
         guard session.runState.isActive,
               let controller = session.codexController,
@@ -4313,6 +4342,9 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         do {
             guard replayTurn.expectedTurnID == nil else {
                 return false
+            }
+            if let generation = replayTurn.unsupportedTierRevocationGeneration {
+                controller.retainUnsupportedTierRevocationGeneration(generation)
             }
             _ = try await controller.startUserTurn(
                 text: replayTurn.text,
@@ -4703,9 +4735,14 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         deferReconnectForCurrentActiveTurn: Bool = false,
         preserveExistingRunID: Bool = false,
         skipResumeWhenNoPriorCodexHistory: Bool = false,
-        semanticRunState: AgentSessionRunState? = nil
+        semanticRunState: AgentSessionRunState? = nil,
+        requestRevocationGeneration: Int? = nil
     ) async {
         guard session.selectedAgent == .codexExec else { return }
+        let selectionRevocationGeneration = requestRevocationGeneration
+            ?? CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: preferenceDefaults
+            )
         let runAttemptIDAtEntry = session.activeRunAttemptID
         let effectiveRunState = semanticRunState ?? session.runState
         cancelCodexIdleShutdown(for: session.tabID)
@@ -4732,7 +4769,8 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                     allowMissingRolloutFallback: allowMissingRolloutFallback,
                     allowResumeTimeoutFallback: allowResumeTimeoutFallback,
                     skipResumeWhenNoPriorCodexHistory: false,
-                    semanticRunState: semanticRunState
+                    semanticRunState: semanticRunState,
+                    requestRevocationGeneration: selectionRevocationGeneration
                 )
                 return
             }
@@ -5015,7 +5053,8 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 allowMissingRolloutFallback: allowMissingRolloutFallback,
                 allowResumeTimeoutFallback: allowResumeTimeoutFallback,
                 skipResumeWhenNoPriorCodexHistory: skipResumeWhenNoPriorCodexHistory,
-                semanticRunState: semanticRunState
+                semanticRunState: semanticRunState,
+                requestRevocationGeneration: selectionRevocationGeneration
             )
             return
         }
@@ -5053,7 +5092,8 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 allowMissingRolloutFallback: allowMissingRolloutFallback,
                 allowResumeTimeoutFallback: allowResumeTimeoutFallback,
                 skipResumeWhenNoPriorCodexHistory: skipResumeWhenNoPriorCodexHistory,
-                semanticRunState: semanticRunState
+                semanticRunState: semanticRunState,
+                requestRevocationGeneration: selectionRevocationGeneration
             )
 
             let routingReadinessStartupDisposition = session.codexNativeStartupDisposition
@@ -5106,7 +5146,10 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         }
 
         let preferenceGenerationAtStart = session.codexToolPreferencesGeneration
-        let selection = effectiveCodexSelection(for: session)
+        let selection = effectiveCodexSelection(
+            for: session,
+            requestRevocationGeneration: selectionRevocationGeneration
+        )
         let basePrompt = SystemPromptService.agentModePrompt(
             agentKind: .codexExec,
             taskLabelKind: session.mcpControlContext?.taskLabelKind,
@@ -5133,6 +5176,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 model: selection.model,
                 reasoningEffort: selection.reasoningEffort,
                 serviceTier: selection.serviceTier,
+                requestRevocationGeneration: selectionRevocationGeneration,
                 allowMissingRolloutFallback: allowMissingRolloutFallback
             )
             if shouldSkipTimedOutResumeTarget, startResult.fallbackReason == nil {
@@ -5184,6 +5228,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                             model: selection.model,
                             reasoningEffort: selection.reasoningEffort,
                             serviceTier: selection.serviceTier,
+                            requestRevocationGeneration: selectionRevocationGeneration,
                             allowMissingRolloutFallback: allowMissingRolloutFallback
                         )
                         if shouldSkipTimedOutResumeTarget, recoveredStartResult.fallbackReason == nil {
@@ -5236,6 +5281,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                         model: selection.model,
                         reasoningEffort: selection.reasoningEffort,
                         serviceTier: selection.serviceTier,
+                        requestRevocationGeneration: selectionRevocationGeneration,
                         allowMissingRolloutFallback: false
                     )
                     if retryResult.fallbackReason == nil {
@@ -5335,6 +5381,10 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         policyAlreadyInstalled: Bool = false,
         terminalizeRejectedSend: Bool = true
     ) async -> NativeSendOutcome {
+        let selectionRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: preferenceDefaults
+            )
         logCodex("[AgentModeVM] sendCodexNativeMessage called for tab \(session.tabID)")
         let wasRunAlreadyActive = session.runState.isActive
         let activeSendRunID = wasRunAlreadyActive ? session.runID : nil
@@ -5387,13 +5437,17 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
         viewModel?.requestUIRefresh(tabID: session.tabID, urgent: true)
         cancelCodexIdleShutdown(for: session.tabID)
 
-        let selection = effectiveCodexSelection(for: session)
+        var selection = effectiveCodexSelection(
+            for: session,
+            requestRevocationGeneration: selectionRevocationGeneration
+        )
         session.codexPendingAuthRetryTurn = .init(
             text: text,
             images: attachments,
             model: selection.model,
             reasoningEffort: selection.reasoningEffort,
             serviceTier: selection.serviceTier,
+            unsupportedTierRevocationGeneration: selectionRevocationGeneration,
             attachmentReservationID: attachmentReservationID,
             expectedTurnID: wasRunAlreadyActive
                 ? session.codexAuthoritativeActiveTurn?.turnID
@@ -5404,8 +5458,16 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             session: session,
             policyAlreadyInstalled: policyAlreadyInstalled,
             deferReconnectForCurrentActiveTurn: wasRunAlreadyActive,
-            skipResumeWhenNoPriorCodexHistory: !wasRunAlreadyActive && !hadResumeEligibleCodexHistoryBeforeSend
+            skipResumeWhenNoPriorCodexHistory: !wasRunAlreadyActive && !hadResumeEligibleCodexHistoryBeforeSend,
+            requestRevocationGeneration: selectionRevocationGeneration
         )
+        selection = effectiveCodexSelection(
+            for: session,
+            requestRevocationGeneration: selectionRevocationGeneration
+        )
+        session.codexPendingAuthRetryTurn?.model = selection.model
+        session.codexPendingAuthRetryTurn?.reasoningEffort = selection.reasoningEffort
+        session.codexPendingAuthRetryTurn?.serviceTier = selection.serviceTier
         if Task.isCancelled {
             // The run was cancelled during startup — e.g. while the MCP routing wait was suspended. The
             // controller may still report an active thread before the run's cancellation machinery
@@ -5495,6 +5557,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 text: text,
                 images: attachments,
                 selection: selection,
+                requestRevocationGeneration: selectionRevocationGeneration,
                 attachmentReservationID: attachmentReservationID,
                 reason: decision,
                 controller: controller
@@ -5508,6 +5571,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 beginTrackedCodexUserTurn(session)
                 updateCodexStallWatchdogState(for: session)
                 logCodex("[AgentModeVM] sendCodexNativeMessage: calling controller.startUserTurn")
+                controller.retainUnsupportedTierRevocationGeneration(selectionRevocationGeneration)
                 _ = try await controller.startUserTurn(
                     text: text,
                     images: attachments,
@@ -5664,6 +5728,7 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
                 text: text,
                 images: attachments,
                 selection: selection,
+                requestRevocationGeneration: selectionRevocationGeneration,
                 attachmentReservationID: attachmentReservationID,
                 reason: decision,
                 controller: controller

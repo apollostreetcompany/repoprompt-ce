@@ -310,6 +310,11 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             reasoningEffort: "high",
             serviceTier: "ultrafast"
         )
+        let startDispatchedModelRaw = await startController.lastDispatchedModelRaw()
+        XCTAssertEqual(
+            startDispatchedModelRaw,
+            "fresh-model-ultrafast-high"
+        )
         await startController.shutdown()
 
         XCTAssertEqual(started.conversationID, "fresh-thread")
@@ -342,6 +347,11 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             model: "resume-model",
             reasoningEffort: "medium",
             serviceTier: "ultrafast"
+        )
+        let resumeDispatchedModelRaw = await resumeController.lastDispatchedModelRaw()
+        XCTAssertEqual(
+            resumeDispatchedModelRaw,
+            "resume-model-ultrafast-medium"
         )
         await resumeController.shutdown()
 
@@ -380,6 +390,443 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             XCTAssertEqual(sandbox["networkAccess"] as? Bool, true)
             XCTAssertEqual(sandbox["writableRoots"] as? [String], [worktreeRoot.path])
         }
+    }
+
+    func testUnsupportedUltrafastOverridePreservesExactStartResumeTurnAndWorkspaceWriteProtocol() async throws {
+        let suiteName = "CodexNativeSessionControllerGoalConfigTests.UnsupportedUltrafast.\(UUID().uuidString)"
+        let unsupportedTierDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { unsupportedTierDefaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: unsupportedTierDefaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: unsupportedTierDefaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: unsupportedTierDefaults
+            )
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
+                "codex-auto-review-ultrafast",
+                defaults: unsupportedTierDefaults
+            )
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CodexNativeSessionControllerGoalConfigTests-\(UUID().uuidString)", isDirectory: true)
+        let logicalRoot = directory.appendingPathComponent("logical-root", isDirectory: true)
+        let worktreeRoot = directory.appendingPathComponent("worktree-root", isDirectory: true)
+        let initialLaunchSentinel = directory.appendingPathComponent("initial-launch-sentinel", isDirectory: true)
+        try FileManager.default.createDirectory(at: logicalRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: worktreeRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: initialLaunchSentinel, withIntermediateDirectories: true)
+        temporaryDirectories.append(directory)
+
+        let recordURL = directory.appendingPathComponent("requests.jsonl")
+        let executableURL = try makeFakeCodexAppServer(in: directory, recordURL: recordURL)
+        let workspacePaths = CodexRuntimeWorkspacePaths.worktreeBound(
+            logicalRootPath: logicalRoot.path,
+            validatedWorktreeRootPath: worktreeRoot.path
+        )
+        var options = CodexNativeSessionController.Options.agentModeDefault(
+            approvalPolicyProvider: { .never },
+            sandboxModeProvider: { .workspaceWrite },
+            approvalReviewerProvider: { .user }
+        )
+        options.unsupportedTierDefaults = unsupportedTierDefaults
+
+        let startController = await makeController(
+            executableURL: executableURL,
+            initialProcessLaunchDirectory: initialLaunchSentinel.path,
+            workspacePaths: workspacePaths,
+            options: options
+        )
+        addTeardownBlock {
+            await startController.shutdown()
+        }
+        let started = try await startController.startOrResume(
+            existing: nil,
+            baseInstructions: "Agent",
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let startReceipt = try await startController.startUserTurn(
+            text: "fresh turn",
+            images: [],
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let forcedStartDispatchedModelRaw = await startController.lastDispatchedModelRaw()
+        XCTAssertEqual(forcedStartDispatchedModelRaw, "codex-auto-review-ultrafast")
+        let revokedGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: unsupportedTierDefaults
+            )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                false,
+                defaults: unsupportedTierDefaults
+            )
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: unsupportedTierDefaults
+            )
+        )
+        startController.retainUnsupportedTierRevocationGeneration(revokedGeneration)
+        _ = try await startController.startUserTurn(
+            text: "revoked turn",
+            images: [],
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let revokedTurnDispatchedModelRaw = await startController.lastDispatchedModelRaw()
+        XCTAssertEqual(revokedTurnDispatchedModelRaw, "codex-auto-review")
+        await startController.shutdown()
+
+        XCTAssertEqual(started.conversationID, "fresh-thread")
+        XCTAssertEqual(startReceipt.provisionalSubmissionID, "turn-1")
+
+        let resumeController = await makeController(
+            executableURL: executableURL,
+            initialProcessLaunchDirectory: initialLaunchSentinel.path,
+            workspacePaths: workspacePaths,
+            options: options
+        )
+        addTeardownBlock {
+            await resumeController.shutdown()
+        }
+        let resumed = try await resumeController.startOrResume(
+            existing: .init(
+                conversationID: "existing-thread",
+                rolloutPath: "/tmp/existing-thread.jsonl",
+                model: nil,
+                reasoningEffort: nil
+            ),
+            baseInstructions: "Agent",
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let resumeReceipt = try await resumeController.startUserTurn(
+            text: "resumed turn",
+            images: [],
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let forcedResumeDispatchedModelRaw = await resumeController.lastDispatchedModelRaw()
+        XCTAssertEqual(forcedResumeDispatchedModelRaw, "codex-auto-review-ultrafast")
+        await resumeController.shutdown()
+
+        XCTAssertEqual(resumed.conversationID, "existing-thread")
+        XCTAssertEqual(resumeReceipt.provisionalSubmissionID, "turn-1")
+
+        let processRecords = try recordedRequests(for: "__process_args", at: recordURL)
+        XCTAssertEqual(processRecords.count, 2)
+        XCTAssertEqual(
+            processRecords.compactMap { $0["cwd"] as? String }.map(resolvedPath),
+            [resolvedPath(logicalRoot.path), resolvedPath(logicalRoot.path)]
+        )
+
+        let startParams = try recordedParams(for: "thread/start", at: recordURL)
+        XCTAssertEqual(startParams["cwd"] as? String, worktreeRoot.path)
+        XCTAssertEqual(startParams["model"] as? String, "codex-auto-review")
+        XCTAssertNil(startParams["effort"])
+        XCTAssertEqual(startParams["serviceTier"] as? String, "ultrafast")
+        let resumeParams = try recordedParams(for: "thread/resume", at: recordURL)
+        XCTAssertEqual(resumeParams["cwd"] as? String, worktreeRoot.path)
+        XCTAssertEqual(resumeParams["threadId"] as? String, "existing-thread")
+        XCTAssertEqual(resumeParams["path"] as? String, "/tmp/existing-thread.jsonl")
+        XCTAssertEqual(resumeParams["model"] as? String, "codex-auto-review")
+        XCTAssertNil(resumeParams["effort"])
+        XCTAssertEqual(resumeParams["serviceTier"] as? String, "ultrafast")
+
+        let turnParams = try recordedRequests(for: "turn/start", at: recordURL)
+            .map { try XCTUnwrap($0["params"] as? [String: Any]) }
+        XCTAssertEqual(turnParams.count, 3)
+        XCTAssertEqual(turnParams.compactMap { $0["threadId"] as? String }, ["fresh-thread", "fresh-thread", "existing-thread"])
+        XCTAssertEqual(turnParams.compactMap { $0["cwd"] as? String }, [worktreeRoot.path, worktreeRoot.path, worktreeRoot.path])
+        XCTAssertEqual(turnParams.compactMap { $0["model"] as? String }, ["codex-auto-review", "codex-auto-review", "codex-auto-review"])
+        XCTAssertTrue(turnParams.allSatisfy { $0["effort"] == nil })
+        XCTAssertEqual(turnParams.compactMap { $0["serviceTier"] as? String }, ["ultrafast", "ultrafast"])
+        for params in turnParams {
+            let sandbox = try XCTUnwrap(params["sandboxPolicy"] as? [String: Any])
+            XCTAssertEqual(sandbox["type"] as? String, "workspaceWrite")
+            XCTAssertEqual(sandbox["networkAccess"] as? Bool, true)
+            XCTAssertEqual(sandbox["writableRoots"] as? [String], [worktreeRoot.path])
+        }
+    }
+
+    func testUnsupportedUltrafastDisableDuringProvisioningDropsTierBeforeStartAndResume() async throws {
+        let suiteName = "CodexNativeSessionControllerGoalConfigTests.UnsupportedUltrafastRace.\(UUID().uuidString)"
+        let unsupportedTierDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { unsupportedTierDefaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: unsupportedTierDefaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: unsupportedTierDefaults)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CodexNativeSessionControllerGoalConfigTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        temporaryDirectories.append(directory)
+        let recordURL = directory.appendingPathComponent("requests.jsonl")
+        let executableURL = try makeFakeCodexAppServer(in: directory, recordURL: recordURL)
+
+        for existing in [
+            nil,
+            CodexNativeSessionController.SessionRef(
+                conversationID: "existing-thread",
+                rolloutPath: "/tmp/existing-thread.jsonl",
+                model: nil,
+                reasoningEffort: nil
+            )
+        ] {
+            XCTAssertTrue(
+                CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                    true,
+                    defaults: unsupportedTierDefaults
+                )
+            )
+            let gate = UnsupportedTierProvisionerGate()
+            let provisioningReached = expectation(
+                description: "unsupported tier \(existing == nil ? "start" : "resume") provisioning reached"
+            )
+            var options = CodexNativeSessionController.Options.agentModeDefault(
+                approvalPolicyProvider: { .never },
+                sandboxModeProvider: { .workspaceWrite },
+                approvalReviewerProvider: { .user }
+            )
+            options.unsupportedTierDefaults = unsupportedTierDefaults
+            options.repoPromptMCPProvisioner = { _ in
+                provisioningReached.fulfill()
+                await gate.waitForRelease()
+            }
+            let controller = await makeController(
+                executableURL: executableURL,
+                initialProcessLaunchDirectory: directory.path,
+                workspacePaths: .uniform(directory.path),
+                options: options,
+                expectedMCPClientName: "RepoPrompt"
+            )
+            addTeardownBlock {
+                await gate.release()
+                await controller.shutdown()
+            }
+
+            let startTask = Task {
+                try await controller.startOrResume(
+                    existing: existing,
+                    baseInstructions: "Agent",
+                    model: "codex-auto-review",
+                    reasoningEffort: nil,
+                    serviceTier: "ultrafast"
+                )
+            }
+            await fulfillment(of: [provisioningReached], timeout: 5)
+            XCTAssertTrue(
+                CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                    false,
+                    defaults: unsupportedTierDefaults
+                )
+            )
+            XCTAssertTrue(
+                CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                    true,
+                    defaults: unsupportedTierDefaults
+                )
+            )
+            await gate.release()
+            _ = try await startTask.value
+            await controller.shutdown()
+        }
+
+        XCTAssertNil(try recordedParams(for: "thread/start", at: recordURL)["serviceTier"])
+        XCTAssertNil(try recordedParams(for: "thread/resume", at: recordURL)["serviceTier"])
+    }
+
+    func testUnsupportedUltrafastDisableDuringCompatibilityRetryDropsTierForStartAndResume() async throws {
+        let suiteName = "CodexNativeSessionControllerGoalConfigTests.UnsupportedUltrafastRetry.\(UUID().uuidString)"
+        let unsupportedTierDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { unsupportedTierDefaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: unsupportedTierDefaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: unsupportedTierDefaults)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CodexNativeSessionControllerGoalConfigTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        temporaryDirectories.append(directory)
+        let recordURL = directory.appendingPathComponent("requests.jsonl")
+        let executableURL = try makeFakeCodexAppServer(in: directory, recordURL: recordURL)
+
+        for existing in [
+            nil,
+            CodexNativeSessionController.SessionRef(
+                conversationID: "existing-thread",
+                rolloutPath: "/tmp/existing-thread.jsonl",
+                model: nil,
+                reasoningEffort: nil
+            )
+        ] {
+            XCTAssertTrue(
+                CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                    true,
+                    defaults: unsupportedTierDefaults
+                )
+            )
+            let retryMethod = existing == nil ? "thread/start" : "thread/resume"
+            let recorder = UnsupportedTierRetryRecorder(
+                defaults: unsupportedTierDefaults,
+                retryMethod: retryMethod
+            )
+            var options = CodexNativeSessionController.Options.agentModeDefault(
+                approvalPolicyProvider: { .never },
+                sandboxModeProvider: { .workspaceWrite },
+                approvalReviewerProvider: { .user }
+            )
+            options.unsupportedTierDefaults = unsupportedTierDefaults
+            let controller = await makeController(
+                executableURL: executableURL,
+                initialProcessLaunchDirectory: directory.path,
+                workspacePaths: .uniform(directory.path),
+                options: options,
+                requestExecutor: { method, params, _ in
+                    try recorder.execute(method: method, params: params)
+                }
+            )
+            addTeardownBlock {
+                await controller.shutdown()
+            }
+
+            _ = try await controller.startOrResume(
+                existing: existing,
+                baseInstructions: "Agent",
+                model: "codex-auto-review",
+                reasoningEffort: nil,
+                serviceTier: "ultrafast"
+            )
+            let dispatchedModelRaw = await controller.lastDispatchedModelRaw()
+            XCTAssertEqual(dispatchedModelRaw, "codex-auto-review")
+            await controller.shutdown()
+            XCTAssertEqual(recorder.serviceTiers, ["ultrafast", "<omitted>"])
+        }
+    }
+
+    func testUnsupportedUltrafastDisableDuringTurnCompatibilityRetryDropsTier() async throws {
+        let suiteName = "CodexNativeSessionControllerGoalConfigTests.UnsupportedUltrafastTurnRetry.\(UUID().uuidString)"
+        let unsupportedTierDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { unsupportedTierDefaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: unsupportedTierDefaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: unsupportedTierDefaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: unsupportedTierDefaults
+            )
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CodexNativeSessionControllerGoalConfigTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        temporaryDirectories.append(directory)
+        let recordURL = directory.appendingPathComponent("requests.jsonl")
+        let executableURL = try makeFakeCodexAppServer(in: directory, recordURL: recordURL)
+        let recorder = UnsupportedTierRetryRecorder(
+            defaults: unsupportedTierDefaults,
+            retryMethod: "turn/start"
+        )
+        var options = CodexNativeSessionController.Options.agentModeDefault(
+            approvalPolicyProvider: { .never },
+            sandboxModeProvider: { .workspaceWrite },
+            approvalReviewerProvider: { .user }
+        )
+        options.unsupportedTierDefaults = unsupportedTierDefaults
+        let controller = await makeController(
+            executableURL: executableURL,
+            initialProcessLaunchDirectory: directory.path,
+            workspacePaths: .uniform(directory.path),
+            options: options,
+            requestExecutor: { method, params, _ in
+                try recorder.execute(method: method, params: params)
+            }
+        )
+        addTeardownBlock {
+            await controller.shutdown()
+        }
+
+        _ = try await controller.startOrResume(
+            existing: nil,
+            baseInstructions: "Agent",
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        _ = try await controller.startUserTurn(
+            text: "Review",
+            images: [],
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let dispatchedModelRaw = await controller.lastDispatchedModelRaw()
+        XCTAssertEqual(dispatchedModelRaw, "codex-auto-review")
+        await controller.shutdown()
+
+        XCTAssertEqual(recorder.serviceTiers, ["ultrafast", "<omitted>"])
     }
 
     func testNativeSessionControllerDefaultOptionsOmitProcessReasoningSummaryOverride() async throws {
@@ -1062,9 +1509,23 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
         executableURL: URL,
         initialProcessLaunchDirectory: String?,
         workspacePaths: CodexRuntimeWorkspacePaths,
-        options: CodexNativeSessionController.Options
+        options: CodexNativeSessionController.Options,
+        expectedMCPClientName: String? = nil,
+        requestExecutor: (@Sendable (String, [String: Any]?, TimeInterval?) async throws -> [String: Any])? = nil
     ) async -> CodexNativeSessionController {
-        let client = CodexAppServerClient()
+        let client: CodexAppServerClient
+        if expectedMCPClientName == nil {
+            client = CodexAppServerClient()
+        } else {
+            let registrar = CodexAppServerClient.ExpectedAgentPIDRegistrar(
+                register: { _, _, _ in },
+                clear: { _, _, _ in }
+            )
+            client = CodexAppServerClient(
+                provisionsRepoPromptMCPOnStart: false,
+                expectedAgentPIDRegistrar: registrar
+            )
+        }
         await client.updateConfig(.init(
             commandName: executableURL.path,
             additionalPathHints: [],
@@ -1078,7 +1539,9 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             windowID: 0,
             workspacePaths: workspacePaths,
             options: options,
-            clientShutdownBehavior: .stopOnShutdown
+            clientShutdownBehavior: .stopOnShutdown,
+            expectedMCPClientName: expectedMCPClientName,
+            requestExecutor: requestExecutor
         )
     }
 
@@ -1193,5 +1656,83 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             arguments.contains { $0.hasPrefix("features.code_mode.direct_only_tool_namespaces=") },
             label
         )
+    }
+}
+
+private actor UnsupportedTierProvisionerGate {
+    private var released = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func waitForRelease() async {
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            releaseWaiters.append(continuation)
+        }
+    }
+
+    func release() {
+        guard !released else { return }
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+}
+
+private final class UnsupportedTierRetryRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let defaults: UserDefaults
+    private let retryMethod: String
+    private var recordedServiceTiers: [String] = []
+
+    init(defaults: UserDefaults, retryMethod: String) {
+        self.defaults = defaults
+        self.retryMethod = retryMethod
+    }
+
+    var serviceTiers: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedServiceTiers
+    }
+
+    func execute(method: String, params: [String: Any]?) throws -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard method == retryMethod else {
+            return response(for: method)
+        }
+        recordedServiceTiers.append(params?["serviceTier"] as? String ?? "<omitted>")
+        if recordedServiceTiers.count == 1 {
+            _ = CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                false,
+                defaults: defaults
+            )
+            _ = CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+            throw CodexAppServerClient.ClientError.requestFailed(
+                .init(
+                    method: method,
+                    code: -32602,
+                    message: "unknown variant `on-request`",
+                    data: nil
+                )
+            )
+        }
+
+        return response(for: method)
+    }
+
+    private func response(for method: String) -> [String: Any] {
+        if method == "turn/start" {
+            return ["turn": ["id": "turn-1"]]
+        }
+        let threadID = method == "thread/resume" ? "existing-thread" : "fresh-thread"
+        return ["thread": ["id": threadID, "status": "idle", "turns": []]]
     }
 }

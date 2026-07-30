@@ -28,23 +28,44 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
     }
 
     static func codexModelCLIArgs(
-        selectedModelString: String?
-    ) -> (modelArgs: [String], configArgs: [String], specifier: CodexModelSpecifier) {
-        let specifier = CodexModelSpecifier(raw: selectedModelString)
+        selectedModelString: String?,
+        requestRevocationGeneration: Int? = nil,
+        unsupportedTierDefaults: UserDefaults = .standard
+    ) -> (
+        modelArgs: [String],
+        configArgs: [String],
+        specifier: CodexModelSpecifier,
+        executionModelString: String?
+    ) {
+        let executionModel = selectedModelString.map {
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                $0,
+                requestRevocationGeneration: requestRevocationGeneration,
+                defaults: unsupportedTierDefaults
+            )
+        }
+        let specifier = CodexModelSpecifier(raw: executionModel)
         return (
             specifier.cliModelArgs,
             specifier.cliReasoningConfigArgs + specifier.cliServiceTierConfigArgs,
-            specifier
+            specifier,
+            executionModel
         )
     }
 
     static func buildCodexExecArguments(
         selectedModelString: String?,
         serverEntries: [MCPIntegrationHelper.CodexServerEntry],
-        brokenServers: Set<String>
-    ) -> (args: [String], modelSpecifier: CodexModelSpecifier) {
+        brokenServers: Set<String>,
+        requestRevocationGeneration: Int? = nil,
+        unsupportedTierDefaults: UserDefaults = .standard
+    ) -> (args: [String], modelSpecifier: CodexModelSpecifier, executionModelString: String?) {
         var args: [String] = []
-        let modelCLIArgs = codexModelCLIArgs(selectedModelString: selectedModelString)
+        let modelCLIArgs = codexModelCLIArgs(
+            selectedModelString: selectedModelString,
+            requestRevocationGeneration: requestRevocationGeneration,
+            unsupportedTierDefaults: unsupportedTierDefaults
+        )
         let modelSpecifier = modelCLIArgs.specifier
 
         // Add model argument BEFORE exec if specified (and not "default").
@@ -79,7 +100,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
             "--full-auto"
         ])
 
-        return (args, modelSpecifier)
+        return (args, modelSpecifier, modelCLIArgs.executionModelString)
     }
 
     static func processConfiguration(
@@ -172,7 +193,9 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
     // MARK: - Streaming
 
     func streamAgentMessage(_ message: AgentMessage, runID: UUID? = nil) async throws -> AsyncThrowingStream<AIStreamResult, Error> {
-        AsyncThrowingStream { continuation in
+        let requestRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration()
+        return AsyncThrowingStream { continuation in
             // Cancel any previous lingering task (defensive)
             self.streamTask?.cancel()
             self.streamTask = Task { [weak self] in
@@ -219,10 +242,12 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                                 let command = Self.buildCodexExecArguments(
                                     selectedModelString: selectedModelString,
                                     serverEntries: serverEntries,
-                                    brokenServers: brokenServers
+                                    brokenServers: brokenServers,
+                                    requestRevocationGeneration: requestRevocationGeneration
                                 )
                                 let args = command.args
                                 let modelSpecifier = command.modelSpecifier
+                                let executionModelString = command.executionModelString
 
                                 if self.enableDebugLogging {
                                     if selectedModelString != nil, let baseModel = modelSpecifier.baseModel {
@@ -411,6 +436,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                                         let stderrString = String(data: stderrTail, encoding: .utf8) ?? ""
                                         let retryAction = self.retryActionForProcessFailure(
                                             attemptedModel: selectedModelString,
+                                            attemptedExecutionModel: executionModelString,
                                             stdoutMessage: stdoutMessage,
                                             stderrString: stderrString,
                                             didRetryModelFallback: didRetryModelFallback,
@@ -534,6 +560,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
 
     private func retryActionForProcessFailure(
         attemptedModel: String?,
+        attemptedExecutionModel: String?,
         stdoutMessage: String?,
         stderrString: String,
         didRetryModelFallback: Bool,
@@ -544,6 +571,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
             if !didRetryModelFallback,
                let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                    attemptedModel: attemptedModel,
+                   attemptedExecutionModel: attemptedExecutionModel,
                    errorDetail: stdoutMessage
                )
             {
@@ -556,6 +584,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
         if !didRetryModelFallback,
            let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                attemptedModel: attemptedModel,
+               attemptedExecutionModel: attemptedExecutionModel,
                errorDetail: stderrString
            )
         {
