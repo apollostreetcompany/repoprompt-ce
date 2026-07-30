@@ -565,6 +565,30 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             enabledOptions.first { $0.id == "gpt-5.3-codex-ultrafast-high" }
         )
         XCTAssertEqual(forcedFallbackEnabled.serviceTierSupport, .forcedExperimentalOverride)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            ),
+            forcedFallbackEnabled.id,
+            "Enabled forced provenance must preserve the selected tiered model"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "ultrafast",
+            "Enabled forced provenance must preserve the exact service tier"
+        )
         let missingModel = "model_not_found: requested model gpt-5.3-codex does not exist"
         XCTAssertEqual(
             CodexProviderHelpers.codexFallbackModelIfNeeded(

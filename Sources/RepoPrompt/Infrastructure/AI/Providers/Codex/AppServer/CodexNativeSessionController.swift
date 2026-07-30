@@ -559,6 +559,9 @@ final class CodexNativeSessionController {
         var goalSupportEnabledProvider: @MainActor () -> Bool = { false }
         var reasoningSummariesEnabledProvider: @MainActor () -> Bool = { false }
         var computerUseEnabledProvider: @MainActor () -> Bool = { false }
+        /// Defaults domain used to resolve forced experimental service tiers at dispatch.
+        /// Production uses `.standard`; tests inject an isolated suite to avoid host-state coupling.
+        var unsupportedTierDefaults: UserDefaults = .standard
 
         /// Fail-closed RepoPrompt MCP provisioning validator, applied by `startOrResume` only for a
         /// child that expects RepoPrompt MCP tools; throwing aborts the start before any process
@@ -1168,7 +1171,8 @@ final class CodexNativeSessionController {
             CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
                 model: model,
                 reasoningEffort: reasoningEffort,
-                serviceTier: serviceTier
+                serviceTier: serviceTier,
+                defaults: options.unsupportedTierDefaults
             )
         let resumeThreadID: String? = try existing.map { sessionRef in
             let threadID = sessionRef.conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1510,7 +1514,8 @@ final class CodexNativeSessionController {
             CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
                 model: model,
                 reasoningEffort: reasoningEffort,
-                serviceTier: serviceTier
+                serviceTier: serviceTier,
+                defaults: options.unsupportedTierDefaults
             )
 
         var params: [String: Any] = [

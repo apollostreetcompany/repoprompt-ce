@@ -383,6 +383,37 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
     }
 
     func testUnsupportedUltrafastOverridePreservesExactStartResumeTurnAndWorkspaceWriteProtocol() async throws {
+        let suiteName = "CodexNativeSessionControllerGoalConfigTests.UnsupportedUltrafast.\(UUID().uuidString)"
+        let unsupportedTierDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { unsupportedTierDefaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: unsupportedTierDefaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: unsupportedTierDefaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: unsupportedTierDefaults
+            )
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
+                "codex-auto-review-ultrafast",
+                defaults: unsupportedTierDefaults
+            )
+        )
+
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CodexNativeSessionControllerGoalConfigTests-\(UUID().uuidString)", isDirectory: true)
         let logicalRoot = directory.appendingPathComponent("logical-root", isDirectory: true)
@@ -399,11 +430,12 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             logicalRootPath: logicalRoot.path,
             validatedWorktreeRootPath: worktreeRoot.path
         )
-        let options = CodexNativeSessionController.Options.agentModeDefault(
+        var options = CodexNativeSessionController.Options.agentModeDefault(
             approvalPolicyProvider: { .never },
             sandboxModeProvider: { .workspaceWrite },
             approvalReviewerProvider: { .user }
         )
+        options.unsupportedTierDefaults = unsupportedTierDefaults
 
         let startController = await makeController(
             executableURL: executableURL,
