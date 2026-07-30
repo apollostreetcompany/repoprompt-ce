@@ -108,7 +108,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
         ) {
             guard !catalogAdvertisesUltrafast else { return rawModel }
         } else {
-            guard forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased()) else {
+            guard isKnownForcedOverride(rawModel, defaults: defaults) else {
                 return rawModel
             }
         }
@@ -124,7 +124,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
         requestRevocationGeneration: Int? = nil,
         defaults: UserDefaults = .standard
     ) -> String {
-        guard forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased()) else {
+        guard isKnownForcedOverride(rawModel, defaults: defaults) else {
             return rawModel
         }
         if let requestRevocationGeneration,
@@ -140,7 +140,11 @@ enum CodexExperimentalUnsupportedTierPreferences {
         _ rawModel: String,
         defaults: UserDefaults = .standard
     ) -> Bool {
-        forcedVariantIDs(defaults: defaults).contains(rawModel.lowercased())
+        let forced = forcedVariantIDs(defaults: defaults)
+        return forced.contains(rawModel.lowercased())
+            || forced.contains(
+                CodexServiceTierVariantCatalog.serviceTierAwareBaseID(for: rawModel).lowercased()
+            )
     }
 
     static func executionServiceTier(

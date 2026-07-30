@@ -2393,8 +2393,7 @@ final class AgentModeViewModel: ObservableObject {
         if let raw = lastUsed[codexRaw] {
             let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 raw,
-                records: records,
-                defaults: .standard
+                records: records
             )
             if next != raw {
                 lastUsed[codexRaw] = next
@@ -2406,8 +2405,7 @@ final class AgentModeViewModel: ObservableObject {
         if selectedAgent == .codexExec {
             let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 selectedModelRaw,
-                records: records,
-                defaults: .standard
+                records: records
             )
             if next != selectedModelRaw {
                 isRestoringState = true
@@ -2422,8 +2420,7 @@ final class AgentModeViewModel: ObservableObject {
             var sessionChanged = false
             let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 session.selectedModelRaw,
-                records: records,
-                defaults: .standard
+                records: records
             )
             if next != session.selectedModelRaw {
                 session.selectedModelRaw = next
@@ -2434,8 +2431,7 @@ final class AgentModeViewModel: ObservableObject {
                 let nextTier = Self.normalizedPendingCodexServiceTier(
                     model: session.codexFallbackQueue[index].model,
                     reasoningEffort: session.codexFallbackQueue[index].reasoningEffort,
-                    serviceTier: session.codexFallbackQueue[index].serviceTier,
-                    defaults: .standard
+                    serviceTier: session.codexFallbackQueue[index].serviceTier
                 )
                 if nextTier != session.codexFallbackQueue[index].serviceTier {
                     session.codexFallbackQueue[index].serviceTier = nextTier
@@ -2446,8 +2442,7 @@ final class AgentModeViewModel: ObservableObject {
                 let nextTier = Self.normalizedPendingCodexServiceTier(
                     model: inFlight.model,
                     reasoningEffort: inFlight.reasoningEffort,
-                    serviceTier: inFlight.serviceTier,
-                    defaults: .standard
+                    serviceTier: inFlight.serviceTier
                 )
                 if nextTier != inFlight.serviceTier {
                     inFlight.serviceTier = nextTier
@@ -2459,8 +2454,7 @@ final class AgentModeViewModel: ObservableObject {
                 let nextTier = Self.normalizedPendingCodexServiceTier(
                     model: pendingAuthRetry.model,
                     reasoningEffort: pendingAuthRetry.reasoningEffort,
-                    serviceTier: pendingAuthRetry.serviceTier,
-                    defaults: .standard
+                    serviceTier: pendingAuthRetry.serviceTier
                 )
                 if nextTier != pendingAuthRetry.serviceTier {
                     pendingAuthRetry.serviceTier = nextTier
@@ -2485,60 +2479,27 @@ final class AgentModeViewModel: ObservableObject {
 
     private static func normalizedDisabledCodexExperimentalUnsupportedTierModel(
         _ rawModel: String,
-        records: [CodexDynamicModelRecord],
-        defaults: UserDefaults
+        records: [CodexDynamicModelRecord]
     ) -> String {
-        guard !CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults).isEnabled else {
-            return rawModel
-        }
-        return CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+        CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
             rawModel,
             records: records,
-            defaults: defaults
+            defaults: .standard
         )
     }
 
     private static func normalizedPendingCodexServiceTier(
         model: String?,
         reasoningEffort: String?,
-        serviceTier: String?,
-        defaults: UserDefaults
+        serviceTier: String?
     ) -> String? {
         CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
             model: model,
             reasoningEffort: reasoningEffort,
             serviceTier: serviceTier,
-            defaults: defaults
+            defaults: .standard
         )
     }
-
-    #if DEBUG
-        static func test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
-            _ rawModel: String,
-            records: [CodexDynamicModelRecord],
-            defaults: UserDefaults
-        ) -> String {
-            normalizedDisabledCodexExperimentalUnsupportedTierModel(
-                rawModel,
-                records: records,
-                defaults: defaults
-            )
-        }
-
-        static func test_normalizedPendingCodexServiceTier(
-            model: String?,
-            reasoningEffort: String?,
-            serviceTier: String?,
-            defaults: UserDefaults
-        ) -> String? {
-            normalizedPendingCodexServiceTier(
-                model: model,
-                reasoningEffort: reasoningEffort,
-                serviceTier: serviceTier,
-                defaults: defaults
-            )
-        }
-    #endif
 
     private func installPromptManagerCascadeResolvers(_ promptManager: PromptViewModel) {
         promptManager.composeTabAutoStashEligibilityProvider = { [weak self] tabID in

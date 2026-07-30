@@ -63,6 +63,65 @@ final class CodexCLIProviderReconciliationTests: XCTestCase {
         }
     }
 
+    func testUnsupportedUltrafastCapturedBeforeReadinessDoesNotReviveAfterDisableReenable() async throws {
+        let suiteName = "CodexCLIProviderReconciliationTests.UnsupportedUltrafast.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let unsupportedModel = try XCTUnwrap(CodexAppServerClient.remoteModel(from: [
+            "id": "codex-auto-review",
+            "model": "codex-auto-review",
+            "displayName": "Codex Auto Review",
+            "description": "Automated review",
+            "isDefault": false,
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        ]))
+        _ = CodexDynamicModelMapper.options(
+            from: [unsupportedModel],
+            includeExperimentalUnsupportedTiers: true,
+            provenanceDefaults: defaults
+        )
+        CodexExperimentalUnsupportedTierPreferences.acknowledgePublicBeta(defaults: defaults)
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+
+        let controller = ScriptedCodexProviderController(
+            events: [.turnCompleted(turnID: "turn", status: .completed)],
+            unsupportedTierDefaults: defaults
+        )
+        let provider = CodexCLIProvider(
+            defaultRequestTimeout: 5,
+            maxRetries: 0,
+            appServerReadyHook: {
+                XCTAssertTrue(
+                    CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                        false,
+                        defaults: defaults
+                    )
+                )
+                XCTAssertTrue(
+                    CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                        true,
+                        defaults: defaults
+                    )
+                )
+            },
+            unsupportedTierDefaults: defaults,
+            sessionControllerFactory: { _, _ in controller }
+        )
+
+        let stream = try await provider.streamMessage(
+            AIMessage(systemPrompt: "", userMessage: "prompt"),
+            model: .codexCustom(name: "codex-auto-review-ultrafast")
+        )
+        for try await _ in stream {}
+        XCTAssertEqual(controller.serviceTiers, ["<omitted>", "<omitted>"])
+    }
+
     private func makeProvider(
         events: [CodexNativeSessionController.Event]
     ) -> CodexCLIProvider {
@@ -80,8 +139,15 @@ final class CodexCLIProviderReconciliationTests: XCTestCase {
 
 private final class ScriptedCodexProviderController: CodexSessionControlling {
     let events: AsyncStream<CodexNativeSessionController.Event>
+    private(set) var serviceTiers: [String] = []
+    private let unsupportedTierDefaults: UserDefaults?
+    private var unsupportedTierRevocationGeneration: Int?
 
-    init(events: [CodexNativeSessionController.Event]) {
+    init(
+        events: [CodexNativeSessionController.Event],
+        unsupportedTierDefaults: UserDefaults? = nil
+    ) {
+        self.unsupportedTierDefaults = unsupportedTierDefaults
         self.events = AsyncStream { continuation in
             for event in events {
                 continuation.yield(event)
@@ -96,6 +162,10 @@ private final class ScriptedCodexProviderController: CodexSessionControlling {
 
     func ensureEventsStreamReady() {}
 
+    func retainUnsupportedTierRevocationGeneration(_ generation: Int) {
+        unsupportedTierRevocationGeneration = generation
+    }
+
     func startOrResume(
         existing _: CodexNativeSessionController.SessionRef?,
         baseInstructions _: String
@@ -103,14 +173,43 @@ private final class ScriptedCodexProviderController: CodexSessionControlling {
         .init(conversationID: "thread", rolloutPath: nil, model: nil, reasoningEffort: nil)
     }
 
+    func startOrResume(
+        existing _: CodexNativeSessionController.SessionRef?,
+        baseInstructions _: String,
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
+    ) async throws -> CodexNativeSessionController.SessionRef {
+        recordServiceTier(model: model, reasoningEffort: reasoningEffort, serviceTier: serviceTier)
+        return .init(conversationID: "thread", rolloutPath: nil, model: nil, reasoningEffort: nil)
+    }
+
     func startUserTurn(
         text _: String,
         images _: [AgentImageAttachment],
-        model _: String?,
-        reasoningEffort _: String?,
-        serviceTier _: String?
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
     ) async throws -> CodexTurnStartReceipt {
-        .init(provisionalSubmissionID: "turn")
+        recordServiceTier(model: model, reasoningEffort: reasoningEffort, serviceTier: serviceTier)
+        return .init(provisionalSubmissionID: "turn")
+    }
+
+    private func recordServiceTier(
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
+    ) {
+        let tier = unsupportedTierDefaults.map {
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: model,
+                reasoningEffort: reasoningEffort,
+                serviceTier: serviceTier,
+                requestRevocationGeneration: unsupportedTierRevocationGeneration,
+                defaults: $0
+            )
+        } ?? serviceTier
+        serviceTiers.append(tier ?? "<omitted>")
     }
 
     func steerUserTurn(

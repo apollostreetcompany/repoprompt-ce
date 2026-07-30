@@ -57,6 +57,7 @@ protocol CodexSessionControlling: AnyObject {
 
     func lastDispatchedModelRaw() async -> String?
     func ensureEventsStreamReady()
+    func retainUnsupportedTierRevocationGeneration(_ generation: Int)
     func startOrResume(
         existing: CodexNativeSessionController.SessionRef?,
         baseInstructions: String
@@ -117,6 +118,8 @@ extension CodexSessionControlling {
     func lastDispatchedModelRaw() async -> String? {
         nil
     }
+
+    func retainUnsupportedTierRevocationGeneration(_: Int) {}
 
     func cleanupConversation(_ handle: ProviderConversationCleanupHandle, action: ProviderConversationCleanupAction) async -> ProviderConversationCleanupOutcome {
         .unsupported(message: "Codex runtime has no local API for \(action.rawValue) cleanup of conversations.")
@@ -1154,6 +1157,10 @@ final class CodexNativeSessionController {
             reasoningEffort: nil,
             serviceTier: nil
         )
+    }
+
+    func retainUnsupportedTierRevocationGeneration(_ generation: Int) {
+        pendingSelectionRevocationGeneration = generation
     }
 
     func startOrResume(

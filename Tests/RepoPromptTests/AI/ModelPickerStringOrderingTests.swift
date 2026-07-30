@@ -789,6 +789,33 @@ final class ModelPickerStringOrderingTests: XCTestCase {
                 defaults: defaults
             )
         )
+        CodexExperimentalUnsupportedTierPreferences.recordServiceTierProvenance(
+            options: [
+                .init(
+                    id: "gpt-5.3-codex-ultrafast-high",
+                    displayName: "Ultrafast High",
+                    description: "",
+                    isDefault: false,
+                    isReasoningDefault: false,
+                    baseID: "gpt-5.3-codex",
+                    reasoningEffort: .high,
+                    serviceTier: "ultrafast",
+                    serviceTierSupport: .catalogAdvertised
+                ),
+                .init(
+                    id: "gpt-5.3-codex-ultrafast",
+                    displayName: "Ultrafast",
+                    description: "",
+                    isDefault: false,
+                    isReasoningDefault: false,
+                    baseID: "gpt-5.3-codex",
+                    reasoningEffort: nil,
+                    serviceTier: "ultrafast",
+                    serviceTierSupport: .forcedExperimentalOverride
+                )
+            ],
+            defaults: defaults
+        )
         XCTAssertNil(
             CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
                 model: "gpt-5.3-codex",
@@ -798,6 +825,15 @@ final class ModelPickerStringOrderingTests: XCTestCase {
                 defaults: defaults
             ),
             "Re-enabling must not revive a forced tier captured before the intervening disable"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "gpt-5.3-codex-ultrafast-high",
+                requestRevocationGeneration: preDisableRevocationGeneration,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Collapsed forced provenance must revoke expanded direct Exec variants"
         )
         let revokedExecArguments = CodexExecAgentProvider.buildCodexExecArguments(
             selectedModelString: forcedFallbackEnabled.id,
@@ -864,23 +900,21 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
-                from: "codex-auto-review-ultrafast",
-                records: records,
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "codex-auto-review-ultrafast",
                 defaults: defaults
             ),
             "codex-auto-review"
         )
         XCTAssertEqual(
-            AgentModeViewModel.test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
                 "codex-auto-review-ultrafast",
-                records: records,
                 defaults: defaults
             ),
             "codex-auto-review"
         )
         XCTAssertNil(
-            AgentModeViewModel.test_normalizedPendingCodexServiceTier(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
                 model: "codex-auto-review",
                 reasoningEffort: nil,
                 serviceTier: "ultrafast",
@@ -888,8 +922,8 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             )
         )
         XCTAssertEqual(
-            CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
-                from: "gpt-5.6-sol-ultrafast",
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                "gpt-5.6-sol-ultrafast",
                 records: records,
                 defaults: defaults
             ),
@@ -904,23 +938,21 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             )
         )
         XCTAssertEqual(
-            CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
-                from: "codex-auto-review-ultrafast",
-                records: records,
-                defaults: defaults
-            ),
-            "codex-auto-review-ultrafast"
-        )
-        XCTAssertEqual(
-            AgentModeViewModel.test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
                 "codex-auto-review-ultrafast",
-                records: records,
                 defaults: defaults
             ),
             "codex-auto-review-ultrafast"
         )
         XCTAssertEqual(
-            AgentModeViewModel.test_normalizedPendingCodexServiceTier(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "codex-auto-review-ultrafast",
+                defaults: defaults
+            ),
+            "codex-auto-review-ultrafast"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
                 model: "codex-auto-review",
                 reasoningEffort: nil,
                 serviceTier: "ultrafast",

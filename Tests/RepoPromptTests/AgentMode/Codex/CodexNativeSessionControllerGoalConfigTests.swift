@@ -472,6 +472,32 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
         )
         let forcedStartDispatchedModelRaw = await startController.lastDispatchedModelRaw()
         XCTAssertEqual(forcedStartDispatchedModelRaw, "codex-auto-review-ultrafast")
+        let revokedGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: unsupportedTierDefaults
+            )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                false,
+                defaults: unsupportedTierDefaults
+            )
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: unsupportedTierDefaults
+            )
+        )
+        startController.retainUnsupportedTierRevocationGeneration(revokedGeneration)
+        _ = try await startController.startUserTurn(
+            text: "revoked turn",
+            images: [],
+            model: "codex-auto-review",
+            reasoningEffort: nil,
+            serviceTier: "ultrafast"
+        )
+        let revokedTurnDispatchedModelRaw = await startController.lastDispatchedModelRaw()
+        XCTAssertEqual(revokedTurnDispatchedModelRaw, "codex-auto-review")
         await startController.shutdown()
 
         XCTAssertEqual(started.conversationID, "fresh-thread")
@@ -534,10 +560,10 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
 
         let turnParams = try recordedRequests(for: "turn/start", at: recordURL)
             .map { try XCTUnwrap($0["params"] as? [String: Any]) }
-        XCTAssertEqual(turnParams.count, 2)
-        XCTAssertEqual(turnParams.compactMap { $0["threadId"] as? String }, ["fresh-thread", "existing-thread"])
-        XCTAssertEqual(turnParams.compactMap { $0["cwd"] as? String }, [worktreeRoot.path, worktreeRoot.path])
-        XCTAssertEqual(turnParams.compactMap { $0["model"] as? String }, ["codex-auto-review", "codex-auto-review"])
+        XCTAssertEqual(turnParams.count, 3)
+        XCTAssertEqual(turnParams.compactMap { $0["threadId"] as? String }, ["fresh-thread", "fresh-thread", "existing-thread"])
+        XCTAssertEqual(turnParams.compactMap { $0["cwd"] as? String }, [worktreeRoot.path, worktreeRoot.path, worktreeRoot.path])
+        XCTAssertEqual(turnParams.compactMap { $0["model"] as? String }, ["codex-auto-review", "codex-auto-review", "codex-auto-review"])
         XCTAssertTrue(turnParams.allSatisfy { $0["effort"] == nil })
         XCTAssertEqual(turnParams.compactMap { $0["serviceTier"] as? String }, ["ultrafast", "ultrafast"])
         for params in turnParams {
