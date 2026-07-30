@@ -328,7 +328,8 @@ final class CodexCLIProvider: AIProvider {
                        let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                            attemptedModel: activeModelIdentifier,
                            attemptedExecutionModel: failure.attemptedExecutionModel,
-                           errorDetail: detail
+                           errorDetail: detail,
+                           defaults: unsupportedTierDefaults
                        )
                     {
                         activeModelIdentifier = fallbackModel

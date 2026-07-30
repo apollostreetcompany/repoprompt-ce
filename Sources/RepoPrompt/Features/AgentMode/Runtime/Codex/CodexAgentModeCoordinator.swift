@@ -1570,27 +1570,22 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
             return
         }
         let parsed = CodexModelSpecifier(raw: modelRaw)
-        let normalizedModel = Self.normalizedRestoredCodexSelectionModelRaw(from: modelRaw)
+        let normalized = Self.normalizedCodexSelectionModelRaw(from: modelRaw)
+        let normalizedModel = if CodexExperimentalUnsupportedTierPreferences
+            .state(defaults: preferenceDefaults).isEnabled
+        {
+            normalized
+        } else {
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                normalized,
+                records: CodexDynamicModelStore.load(defaults: preferenceDefaults),
+                defaults: preferenceDefaults
+            )
+        }
         session.selectedModelRaw = normalizedModel
         session.selectedReasoningEffortRaw =
             CodexReasoningEffort.parse(agentSession.agentReasoningEffort)?.rawValue
                 ?? parsed.reasoningEffort?.rawValue
-    }
-
-    private static func normalizedRestoredCodexSelectionModelRaw(
-        from modelRaw: String,
-        records: [CodexDynamicModelRecord] = CodexDynamicModelStore.load(),
-        defaults: UserDefaults = .standard
-    ) -> String {
-        let normalizedModel = normalizedCodexSelectionModelRaw(from: modelRaw)
-        guard !CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults).isEnabled else {
-            return normalizedModel
-        }
-        return CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
-            normalizedModel,
-            records: records,
-            defaults: defaults
-        )
     }
 
     func restoreCodexMetadata(
