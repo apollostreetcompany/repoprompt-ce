@@ -1167,13 +1167,6 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> SessionRef {
-        let executionServiceTier =
-            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
-                model: model,
-                reasoningEffort: reasoningEffort,
-                serviceTier: serviceTier,
-                defaults: options.unsupportedTierDefaults
-            )
         let resumeThreadID: String? = try existing.map { sessionRef in
             let threadID = sessionRef.conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !threadID.isEmpty else {
@@ -1302,7 +1295,6 @@ final class CodexNativeSessionController {
                     if let model {
                         params["model"] = model
                     }
-                    Self.addServiceTier(executionServiceTier, to: &params)
                     if let executionDirectory = workspacePaths.executionDirectory {
                         params["cwd"] = executionDirectory
                     }
@@ -1318,6 +1310,14 @@ final class CodexNativeSessionController {
                         timeout: options.requestTimeout
                     ) { requestValueStyle in
                         var requestParams = params
+                        let executionServiceTier =
+                            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                                model: model,
+                                reasoningEffort: reasoningEffort,
+                                serviceTier: serviceTier,
+                                defaults: options.unsupportedTierDefaults
+                            )
+                        Self.addServiceTier(executionServiceTier, to: &requestParams)
                         requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["approvalsReviewer"] = options.approvalReviewerProvider().appServerRequestValue
@@ -1328,7 +1328,6 @@ final class CodexNativeSessionController {
                     if let model {
                         params["model"] = model
                     }
-                    Self.addServiceTier(executionServiceTier, to: &params)
                     if let executionDirectory = workspacePaths.executionDirectory {
                         params["cwd"] = executionDirectory
                     }
@@ -1343,6 +1342,14 @@ final class CodexNativeSessionController {
                         timeout: options.requestTimeout
                     ) { requestValueStyle in
                         var requestParams = params
+                        let executionServiceTier =
+                            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                                model: model,
+                                reasoningEffort: reasoningEffort,
+                                serviceTier: serviceTier,
+                                defaults: options.unsupportedTierDefaults
+                            )
+                        Self.addServiceTier(executionServiceTier, to: &requestParams)
                         requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["approvalsReviewer"] = options.approvalReviewerProvider().appServerRequestValue
