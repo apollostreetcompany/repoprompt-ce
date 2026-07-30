@@ -2272,6 +2272,19 @@ final class AgentModeViewModel: ObservableObject {
     }
 
     private func setupObservers() {
+        NotificationCenter.default.publisher(for: .codexExperimentalUnsupportedTiersDidChange)
+            .sink { [weak self] notification in
+                guard let self,
+                      !CodexExperimentalUnsupportedTierPreferences.state().isEnabled
+                else {
+                    return
+                }
+                let records = notification.userInfo?["records"] as? [CodexDynamicModelRecord]
+                    ?? CodexDynamicModelStore.load()
+                normalizeDisabledCodexExperimentalUnsupportedTierSelections(records: records)
+            }
+            .store(in: &cancellables)
+
         guard let promptManager else { return }
         installPromptManagerCascadeResolvers(promptManager)
 
@@ -2363,6 +2376,45 @@ final class AgentModeViewModel: ObservableObject {
                 self?.revalidateSelectedCustomWorkflows()
             }
             .store(in: &cancellables)
+    }
+
+    private func normalizeDisabledCodexExperimentalUnsupportedTierSelections(
+        records: [CodexDynamicModelRecord]
+    ) {
+        let codexRaw = AgentProviderKind.codexExec.rawValue
+        var lastUsed = UserDefaults.standard.dictionary(
+            forKey: Self.lastUsedModelsByAgentKey
+        ) as? [String: String] ?? [:]
+        if let raw = lastUsed[codexRaw] {
+            let next = CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                raw,
+                records: records
+            )
+            if next != raw {
+                lastUsed[codexRaw] = next
+                UserDefaults.standard.set(lastUsed, forKey: Self.lastUsedModelsByAgentKey)
+            }
+        }
+
+        var activeSelectionChanged = false
+        for session in sessions.values where session.selectedAgent == .codexExec {
+            let next = CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                session.selectedModelRaw,
+                records: records
+            )
+            guard next != session.selectedModelRaw else { continue }
+            session.selectedModelRaw = next
+            session.isDirty = true
+            scheduleSave(for: session.tabID)
+            activeSelectionChanged = activeSelectionChanged || session === activeSession
+        }
+
+        if activeSelectionChanged, let activeSession {
+            isRestoringState = true
+            selectedModelRaw = activeSession.selectedModelRaw
+            isRestoringState = false
+            syncAllActiveUIState()
+        }
     }
 
     private func installPromptManagerCascadeResolvers(_ promptManager: PromptViewModel) {

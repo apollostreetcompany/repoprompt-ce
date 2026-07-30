@@ -30,7 +30,10 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
     static func codexModelCLIArgs(
         selectedModelString: String?
     ) -> (modelArgs: [String], configArgs: [String], specifier: CodexModelSpecifier) {
-        let specifier = CodexModelSpecifier(raw: selectedModelString)
+        let executionModel = selectedModelString.map {
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
+        }
+        let specifier = CodexModelSpecifier(raw: executionModel)
         return (
             specifier.cliModelArgs,
             specifier.cliReasoningConfigArgs + specifier.cliServiceTierConfigArgs,

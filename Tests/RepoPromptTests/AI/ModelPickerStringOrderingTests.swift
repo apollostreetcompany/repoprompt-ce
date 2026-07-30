@@ -554,6 +554,12 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertEqual(forced.serviceTierSupport, .forcedExperimentalOverride)
         XCTAssertTrue(forced.displayName.contains("Experimental Override"))
         XCTAssertTrue(forced.description.contains("not advertised"))
+        let collapsedForced = try XCTUnwrap(
+            CodexAgentModeCoordinator.test_collapseCodexModelOptions([
+                option(raw: forced.id, displayName: forced.displayName)
+            ]).first
+        )
+        XCTAssertTrue(collapsedForced.displayName.contains("Experimental Override"))
 
         let forcedFallbackEnabled = try XCTUnwrap(
             enabledOptions.first { $0.id == "gpt-5.3-codex-ultrafast-high" }
@@ -565,6 +571,89 @@ final class ModelPickerStringOrderingTests: XCTestCase {
                 defaults: defaults
             )
         )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            ),
+            forcedFallbackEnabled.id,
+            "Enabled forced provenance must preserve the selected tiered model"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "ultrafast",
+            "Enabled forced provenance must preserve the exact service tier"
+        )
+        let missingModel = "model_not_found: requested model gpt-5.3-codex does not exist"
+        XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: "gpt-5.3-codex-high",
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "The existing non-tiered compatibility fallback must remain unchanged"
+        )
+        XCTAssertNil(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: forcedFallbackEnabled.id,
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "Forced service-tier selections must surface rejection without fallback"
+        )
+        XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: "gpt-5.3-codex-fast-high",
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "Established non-forced tier compatibility fallback must remain unchanged"
+        )
+
+        let specifier = CodexModelSpecifier(raw: forced.id)
+        XCTAssertEqual(specifier.baseModel, "codex-auto-review")
+        XCTAssertNil(specifier.reasoningEffort)
+        XCTAssertEqual(specifier.serviceTier, "ultrafast")
+        XCTAssertEqual(specifier.cliModelArgs, ["--model", "codex-auto-review"])
+        XCTAssertTrue(specifier.cliReasoningConfigArgs.isEmpty)
+        XCTAssertEqual(specifier.cliServiceTierConfigArgs, ["-c", "service_tier=ultrafast"])
+        XCTAssertEqual(specifier.appServerServiceTierParam, "ultrafast")
+
+        let execArguments = CodexExecAgentProvider.buildCodexExecArguments(
+            selectedModelString: forced.id,
+            serverEntries: [],
+            brokenServers: []
+        ).args
+        XCTAssertTrue(
+            zip(execArguments, execArguments.dropFirst()).contains {
+                $0 == "-c" && $1 == "service_tier=ultrafast"
+            }
+        )
+        XCTAssertFalse(execArguments.contains { $0.contains("model_reasoning_effort") })
+
+        let rejection = "service tier ultrafast is unavailable for codex-auto-review"
+        XCTAssertNil(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: forced.id,
+                errorDetail: rejection
+            )
+        )
+        XCTAssertEqual(
+            CodexExecAgentProvider.processFailureError(
+                exitCode: 1,
+                stderr: rejection,
+                timedOut: false
+            ).localizedDescription,
+            rejection
+        )
+
         XCTAssertEqual(
             CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
                 "codex-auto-review-ultrafast",
@@ -628,6 +717,40 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "gpt-5.3-codex-high",
             "Durable forced provenance must survive a missing catalog record"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Disabled forced selections must be non-executable at the wire boundary"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                "gpt-5.3-codex-ultrafast",
+                defaults: defaults
+            ),
+            "gpt-5.3-codex",
+            "Collapsed Agent Mode selections must retain durable forced provenance"
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "Queued turns must drop a disabled forced tier immediately before dispatch"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "fast",
+                defaults: defaults
+            ),
+            "fast"
         )
     }
 
