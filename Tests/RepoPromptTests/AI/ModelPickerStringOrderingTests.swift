@@ -700,6 +700,8 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "Missing catalog provenance must preserve tiered selections conservatively"
         )
 
+        let preDisableRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(defaults: defaults)
         XCTAssertTrue(
             CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
                 false,
@@ -780,6 +782,22 @@ final class ModelPickerStringOrderingTests: XCTestCase {
                 defaults: defaults
             ),
             "fast"
+        )
+        XCTAssertTrue(
+            CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
+                defaults: defaults
+            )
+        )
+        XCTAssertNil(
+            CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+                model: "gpt-5.3-codex",
+                reasoningEffort: "high",
+                serviceTier: "ultrafast",
+                requestRevocationGeneration: preDisableRevocationGeneration,
+                defaults: defaults
+            ),
+            "Re-enabling must not revive a forced tier captured before the intervening disable"
         )
     }
 

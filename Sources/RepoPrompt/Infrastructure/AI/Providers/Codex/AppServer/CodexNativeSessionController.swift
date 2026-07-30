@@ -1177,6 +1177,10 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> SessionRef {
+        let unsupportedTierRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: options.unsupportedTierDefaults
+            )
         let resumeThreadID: String? = try existing.map { sessionRef in
             let threadID = sessionRef.conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !threadID.isEmpty else {
@@ -1325,6 +1329,7 @@ final class CodexNativeSessionController {
                                 model: model,
                                 reasoningEffort: reasoningEffort,
                                 serviceTier: serviceTier,
+                                requestRevocationGeneration: unsupportedTierRevocationGeneration,
                                 defaults: options.unsupportedTierDefaults
                             )
                         dispatchedModelRaw = Self.executionModelRaw(
@@ -1362,6 +1367,7 @@ final class CodexNativeSessionController {
                                 model: model,
                                 reasoningEffort: reasoningEffort,
                                 serviceTier: serviceTier,
+                                requestRevocationGeneration: unsupportedTierRevocationGeneration,
                                 defaults: options.unsupportedTierDefaults
                             )
                         dispatchedModelRaw = Self.executionModelRaw(
@@ -1535,6 +1541,10 @@ final class CodexNativeSessionController {
         reasoningEffort: String?,
         serviceTier: String?
     ) async throws -> CodexTurnStartReceipt {
+        let unsupportedTierRevocationGeneration =
+            CodexExperimentalUnsupportedTierPreferences.revocationGeneration(
+                defaults: options.unsupportedTierDefaults
+            )
         guard let threadID else { throw CodexAppServerClient.ClientError.invalidResponse }
         let input = try Self.turnInput(text: text, images: images)
         var params: [String: Any] = [
@@ -1567,6 +1577,7 @@ final class CodexNativeSessionController {
                         model: model,
                         reasoningEffort: reasoningEffort,
                         serviceTier: serviceTier,
+                        requestRevocationGeneration: unsupportedTierRevocationGeneration,
                         defaults: options.unsupportedTierDefaults
                     )
                 dispatchedModelRaw = Self.executionModelRaw(

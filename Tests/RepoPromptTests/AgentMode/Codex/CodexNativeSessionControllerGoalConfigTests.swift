@@ -632,6 +632,12 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
                     defaults: unsupportedTierDefaults
                 )
             )
+            XCTAssertTrue(
+                CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                    true,
+                    defaults: unsupportedTierDefaults
+                )
+            )
             await gate.release()
             _ = try await startTask.value
             await controller.shutdown()
@@ -1677,6 +1683,10 @@ private final class UnsupportedTierRetryRecorder: @unchecked Sendable {
         if recordedServiceTiers.count == 1 {
             _ = CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
                 false,
+                defaults: defaults
+            )
+            _ = CodexExperimentalUnsupportedTierPreferences.setShowsExperimentalUnsupportedTiers(
+                true,
                 defaults: defaults
             )
             throw CodexAppServerClient.ClientError.requestFailed(

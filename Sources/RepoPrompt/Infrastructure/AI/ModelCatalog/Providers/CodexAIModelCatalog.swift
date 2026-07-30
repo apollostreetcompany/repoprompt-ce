@@ -29,6 +29,7 @@ enum CodexExperimentalUnsupportedTierPreferences {
     private static let acknowledgementKey = "CodexUltrafastPublicBetaAcknowledged"
     private static let visibilityKey = "CodexShowExperimentalUnsupportedTiers"
     private static let forcedVariantIDsKey = "CodexExperimentalForcedUltrafastVariantIDs"
+    private static let revocationGenerationKey = "CodexExperimentalForcedUltrafastRevocationGeneration"
 
     static func state(defaults: UserDefaults = .standard) -> State {
         State(
@@ -49,8 +50,18 @@ enum CodexExperimentalUnsupportedTierPreferences {
         guard !enabled || state(defaults: defaults).hasAcknowledgedPublicBeta else {
             return false
         }
+        if !enabled, state(defaults: defaults).showsExperimentalUnsupportedTiers {
+            defaults.set(
+                revocationGeneration(defaults: defaults) + 1,
+                forKey: revocationGenerationKey
+            )
+        }
         defaults.set(enabled, forKey: visibilityKey)
         return true
+    }
+
+    static func revocationGeneration(defaults: UserDefaults = .standard) -> Int {
+        defaults.integer(forKey: revocationGenerationKey)
     }
 
     static func resettingUnsupportedSelection(
@@ -131,13 +142,13 @@ enum CodexExperimentalUnsupportedTierPreferences {
         model: String?,
         reasoningEffort: String?,
         serviceTier: String?,
+        requestRevocationGeneration: Int? = nil,
         defaults: UserDefaults = .standard
     ) -> String? {
         guard let serviceTier,
               serviceTier.caseInsensitiveCompare(
                   CodexServiceTierVariantCatalog.ultrafastServiceTier
               ) == .orderedSame,
-              !state(defaults: defaults).isEnabled,
               let model
         else {
             return serviceTier
@@ -154,7 +165,12 @@ enum CodexExperimentalUnsupportedTierPreferences {
         }) == true || isKnownForcedOverride(collapsed, defaults: defaults) else {
             return serviceTier
         }
-        return nil
+        if let requestRevocationGeneration,
+           requestRevocationGeneration != revocationGeneration(defaults: defaults)
+        {
+            return nil
+        }
+        return state(defaults: defaults).isEnabled ? serviceTier : nil
     }
 
     static func recordServiceTierProvenance(
