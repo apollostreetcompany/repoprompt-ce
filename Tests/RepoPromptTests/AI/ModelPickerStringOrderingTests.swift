@@ -629,7 +629,8 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         let execArguments = CodexExecAgentProvider.buildCodexExecArguments(
             selectedModelString: forced.id,
             serverEntries: [],
-            brokenServers: []
+            brokenServers: [],
+            unsupportedTierDefaults: defaults
         ).args
         XCTAssertTrue(
             zip(execArguments, execArguments.dropFirst()).contains {

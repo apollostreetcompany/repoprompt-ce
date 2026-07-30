@@ -4,6 +4,7 @@ final class CodexCLIProvider: AIProvider {
     private struct StreamAttemptFailure: Error {
         let underlying: Error
         let emittedOutput: Bool
+        let attemptedExecutionModel: String?
     }
 
     private actor TurnTimeoutState {
@@ -260,10 +261,6 @@ final class CodexCLIProvider: AIProvider {
             try Task.checkCancellation()
             attempt += 1
             let brokenServers = await CodexBrokenServersCache.shared.getAll()
-            let executionModelIdentifier = activeModelIdentifier.map {
-                CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
-            }
-
             do {
                 try await withActiveRequestAppServerClient(id: requestID) { appServerClient in
                     try await runSingleStreamAttempt(
@@ -319,7 +316,7 @@ final class CodexCLIProvider: AIProvider {
                     if !didRetryModelFallback,
                        let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                            attemptedModel: activeModelIdentifier,
-                           attemptedExecutionModel: executionModelIdentifier,
+                           attemptedExecutionModel: failure.attemptedExecutionModel,
                            errorDetail: detail
                        )
                     {
@@ -535,8 +532,13 @@ final class CodexCLIProvider: AIProvider {
             await controller.shutdown()
             throw CancellationError()
         } catch {
+            let attemptedExecutionModel = await controller.lastDispatchedModelRaw()
             await controller.shutdown()
-            throw StreamAttemptFailure(underlying: error, emittedOutput: emittedOutput)
+            throw StreamAttemptFailure(
+                underlying: error,
+                emittedOutput: emittedOutput,
+                attemptedExecutionModel: attemptedExecutionModel
+            )
         }
     }
 

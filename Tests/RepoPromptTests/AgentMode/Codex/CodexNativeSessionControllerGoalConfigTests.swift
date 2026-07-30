@@ -310,6 +310,11 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             reasoningEffort: "high",
             serviceTier: "ultrafast"
         )
+        let startDispatchedModelRaw = await startController.lastDispatchedModelRaw()
+        XCTAssertEqual(
+            startDispatchedModelRaw,
+            "fresh-model-ultrafast-high"
+        )
         await startController.shutdown()
 
         XCTAssertEqual(started.conversationID, "fresh-thread")
@@ -342,6 +347,11 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             model: "resume-model",
             reasoningEffort: "medium",
             serviceTier: "ultrafast"
+        )
+        let resumeDispatchedModelRaw = await resumeController.lastDispatchedModelRaw()
+        XCTAssertEqual(
+            resumeDispatchedModelRaw,
+            "resume-model-ultrafast-medium"
         )
         await resumeController.shutdown()
 
@@ -460,6 +470,8 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             reasoningEffort: nil,
             serviceTier: "ultrafast"
         )
+        let forcedStartDispatchedModelRaw = await startController.lastDispatchedModelRaw()
+        XCTAssertEqual(forcedStartDispatchedModelRaw, "codex-auto-review-ultrafast")
         await startController.shutdown()
 
         XCTAssertEqual(started.conversationID, "fresh-thread")
@@ -493,6 +505,8 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             reasoningEffort: nil,
             serviceTier: "ultrafast"
         )
+        let forcedResumeDispatchedModelRaw = await resumeController.lastDispatchedModelRaw()
+        XCTAssertEqual(forcedResumeDispatchedModelRaw, "codex-auto-review-ultrafast")
         await resumeController.shutdown()
 
         XCTAssertEqual(resumed.conversationID, "existing-thread")
@@ -700,6 +714,8 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
                 reasoningEffort: nil,
                 serviceTier: "ultrafast"
             )
+            let dispatchedModelRaw = await controller.lastDispatchedModelRaw()
+            XCTAssertEqual(dispatchedModelRaw, "codex-auto-review")
             await controller.shutdown()
             XCTAssertEqual(recorder.serviceTiers, ["ultrafast", "<omitted>"])
         }
@@ -774,6 +790,8 @@ final class CodexNativeSessionControllerGoalConfigTests: XCTestCase {
             reasoningEffort: nil,
             serviceTier: "ultrafast"
         )
+        let dispatchedModelRaw = await controller.lastDispatchedModelRaw()
+        XCTAssertEqual(dispatchedModelRaw, "codex-auto-review")
         await controller.shutdown()
 
         XCTAssertEqual(recorder.serviceTiers, ["ultrafast", "<omitted>"])

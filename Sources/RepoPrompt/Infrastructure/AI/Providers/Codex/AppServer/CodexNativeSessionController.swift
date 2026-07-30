@@ -55,6 +55,7 @@ protocol CodexSessionControlling: AnyObject {
     var hasActiveThread: Bool { get }
     var events: AsyncStream<CodexNativeSessionController.Event> { get }
 
+    func lastDispatchedModelRaw() async -> String?
     func ensureEventsStreamReady()
     func startOrResume(
         existing: CodexNativeSessionController.SessionRef?,
@@ -113,6 +114,10 @@ protocol CodexSessionControlling: AnyObject {
 }
 
 extension CodexSessionControlling {
+    func lastDispatchedModelRaw() async -> String? {
+        nil
+    }
+
     func cleanupConversation(_ handle: ProviderConversationCleanupHandle, action: ProviderConversationCleanupAction) async -> ProviderConversationCleanupOutcome {
         .unsupported(message: "Codex runtime has no local API for \(action.rawValue) cleanup of conversations.")
     }
@@ -702,9 +707,14 @@ final class CodexNativeSessionController {
     private var terminalFileChangeItemIDs: Set<String> = []
     private var commandExecutionMirrorStateByItemID: [String: CommandExecutionMirrorState] = [:]
     private var appServerRequestValueStyle: CodexAgentToolPreferences.AppServerRequestValueStyle = .configStyle
+    private var dispatchedModelRaw: String?
 
     var hasActiveThread: Bool {
         threadID?.isEmpty == false
+    }
+
+    func lastDispatchedModelRaw() async -> String? {
+        dispatchedModelRaw
     }
 
     private var notificationTask: Task<Void, Never>?
@@ -1317,6 +1327,11 @@ final class CodexNativeSessionController {
                                 serviceTier: serviceTier,
                                 defaults: options.unsupportedTierDefaults
                             )
+                        dispatchedModelRaw = Self.executionModelRaw(
+                            model: model,
+                            reasoningEffort: reasoningEffort,
+                            serviceTier: executionServiceTier
+                        )
                         Self.addServiceTier(executionServiceTier, to: &requestParams)
                         requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
@@ -1349,6 +1364,11 @@ final class CodexNativeSessionController {
                                 serviceTier: serviceTier,
                                 defaults: options.unsupportedTierDefaults
                             )
+                        dispatchedModelRaw = Self.executionModelRaw(
+                            model: model,
+                            reasoningEffort: reasoningEffort,
+                            serviceTier: executionServiceTier
+                        )
                         Self.addServiceTier(executionServiceTier, to: &requestParams)
                         requestParams["approvalPolicy"] = options.approvalPolicyProvider().appServerRequestValue(style: requestValueStyle)
                         requestParams["sandbox"] = options.sandboxModeProvider().appServerRequestValue(style: requestValueStyle)
@@ -1549,6 +1569,11 @@ final class CodexNativeSessionController {
                         serviceTier: serviceTier,
                         defaults: options.unsupportedTierDefaults
                     )
+                dispatchedModelRaw = Self.executionModelRaw(
+                    model: model,
+                    reasoningEffort: reasoningEffort,
+                    serviceTier: executionServiceTier
+                )
                 Self.addServiceTier(executionServiceTier, to: &requestParams)
                 #if DEBUG
                     print("[CodexNativeSessionController] turn/start request model=\(String(describing: requestParams["model"] ?? "default")) effort=\(String(describing: requestParams["effort"] ?? "default")) serviceTier=\(String(describing: requestParams["serviceTier"] ?? "missing")) threadID=\(threadID)")
@@ -8214,6 +8239,25 @@ final class CodexNativeSessionController {
         guard let serviceTier = serviceTier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !serviceTier.isEmpty else { return }
         params["serviceTier"] = serviceTier
+    }
+
+    private static func executionModelRaw(
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?
+    ) -> String? {
+        guard var raw = model?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            return nil
+        }
+        if let serviceTier, !serviceTier.isEmpty {
+            raw += "-\(serviceTier)"
+        }
+        if let reasoningEffort, !reasoningEffort.isEmpty {
+            raw += "-\(reasoningEffort)"
+        }
+        return raw
     }
 
     static func appServerTurnSandboxPolicyPayload(

@@ -28,26 +28,40 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
     }
 
     static func codexModelCLIArgs(
-        selectedModelString: String?
-    ) -> (modelArgs: [String], configArgs: [String], specifier: CodexModelSpecifier) {
+        selectedModelString: String?,
+        unsupportedTierDefaults: UserDefaults = .standard
+    ) -> (
+        modelArgs: [String],
+        configArgs: [String],
+        specifier: CodexModelSpecifier,
+        executionModelString: String?
+    ) {
         let executionModel = selectedModelString.map {
-            CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                $0,
+                defaults: unsupportedTierDefaults
+            )
         }
         let specifier = CodexModelSpecifier(raw: executionModel)
         return (
             specifier.cliModelArgs,
             specifier.cliReasoningConfigArgs + specifier.cliServiceTierConfigArgs,
-            specifier
+            specifier,
+            executionModel
         )
     }
 
     static func buildCodexExecArguments(
         selectedModelString: String?,
         serverEntries: [MCPIntegrationHelper.CodexServerEntry],
-        brokenServers: Set<String>
-    ) -> (args: [String], modelSpecifier: CodexModelSpecifier) {
+        brokenServers: Set<String>,
+        unsupportedTierDefaults: UserDefaults = .standard
+    ) -> (args: [String], modelSpecifier: CodexModelSpecifier, executionModelString: String?) {
         var args: [String] = []
-        let modelCLIArgs = codexModelCLIArgs(selectedModelString: selectedModelString)
+        let modelCLIArgs = codexModelCLIArgs(
+            selectedModelString: selectedModelString,
+            unsupportedTierDefaults: unsupportedTierDefaults
+        )
         let modelSpecifier = modelCLIArgs.specifier
 
         // Add model argument BEFORE exec if specified (and not "default").
@@ -82,7 +96,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
             "--full-auto"
         ])
 
-        return (args, modelSpecifier)
+        return (args, modelSpecifier, modelCLIArgs.executionModelString)
     }
 
     static func processConfiguration(
@@ -191,9 +205,6 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                     while attemptNumber < maxAttempts {
                         attemptNumber += 1
                         let selectedModelString = attemptModelString
-                        let executionModelString = selectedModelString.map {
-                            CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
-                        }
                         var shouldRetryBrokenServer = false
                         var shouldRetryModelFallback = false
                         codexItemInvocationIDs = [:]
@@ -229,6 +240,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                                 )
                                 let args = command.args
                                 let modelSpecifier = command.modelSpecifier
+                                let executionModelString = command.executionModelString
 
                                 if self.enableDebugLogging {
                                     if selectedModelString != nil, let baseModel = modelSpecifier.baseModel {

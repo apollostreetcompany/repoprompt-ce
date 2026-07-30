@@ -2402,6 +2402,21 @@ final class AgentModeViewModel: ObservableObject {
             }
         }
 
+        var topLevelSelectionChanged = false
+        if selectedAgent == .codexExec {
+            let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                selectedModelRaw,
+                records: records,
+                defaults: .standard
+            )
+            if next != selectedModelRaw {
+                isRestoringState = true
+                selectedModelRaw = next
+                isRestoringState = false
+                topLevelSelectionChanged = true
+            }
+        }
+
         var activeSelectionChanged = false
         for session in sessions.values where session.selectedAgent == .codexExec {
             let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
@@ -2420,6 +2435,8 @@ final class AgentModeViewModel: ObservableObject {
             isRestoringState = true
             selectedModelRaw = activeSession.selectedModelRaw
             isRestoringState = false
+        }
+        if activeSelectionChanged || topLevelSelectionChanged {
             syncAllActiveUIState()
         }
     }
