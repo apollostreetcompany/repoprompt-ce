@@ -386,7 +386,7 @@ extension AgentModeViewModel {
             let taggedFileAttachments: [AgentTaggedFileAttachment]
             let model: String?
             let reasoningEffort: String?
-            let serviceTier: String?
+            var serviceTier: String?
             let attachmentReservationID: UUID?
             let optimisticUserItemID: UUID?
             let draftText: String

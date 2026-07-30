@@ -2419,16 +2419,58 @@ final class AgentModeViewModel: ObservableObject {
 
         var activeSelectionChanged = false
         for session in sessions.values where session.selectedAgent == .codexExec {
+            var sessionChanged = false
             let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 session.selectedModelRaw,
                 records: records,
                 defaults: .standard
             )
-            guard next != session.selectedModelRaw else { continue }
-            session.selectedModelRaw = next
+            if next != session.selectedModelRaw {
+                session.selectedModelRaw = next
+                sessionChanged = true
+                activeSelectionChanged = activeSelectionChanged || session === activeSession
+            }
+            for index in session.codexFallbackQueue.indices {
+                let nextTier = Self.normalizedPendingCodexServiceTier(
+                    model: session.codexFallbackQueue[index].model,
+                    reasoningEffort: session.codexFallbackQueue[index].reasoningEffort,
+                    serviceTier: session.codexFallbackQueue[index].serviceTier,
+                    defaults: .standard
+                )
+                if nextTier != session.codexFallbackQueue[index].serviceTier {
+                    session.codexFallbackQueue[index].serviceTier = nextTier
+                    sessionChanged = true
+                }
+            }
+            if var inFlight = session.codexFallbackDispatchInFlight {
+                let nextTier = Self.normalizedPendingCodexServiceTier(
+                    model: inFlight.model,
+                    reasoningEffort: inFlight.reasoningEffort,
+                    serviceTier: inFlight.serviceTier,
+                    defaults: .standard
+                )
+                if nextTier != inFlight.serviceTier {
+                    inFlight.serviceTier = nextTier
+                    session.codexFallbackDispatchInFlight = inFlight
+                    sessionChanged = true
+                }
+            }
+            if var pendingAuthRetry = session.codexPendingAuthRetryTurn {
+                let nextTier = Self.normalizedPendingCodexServiceTier(
+                    model: pendingAuthRetry.model,
+                    reasoningEffort: pendingAuthRetry.reasoningEffort,
+                    serviceTier: pendingAuthRetry.serviceTier,
+                    defaults: .standard
+                )
+                if nextTier != pendingAuthRetry.serviceTier {
+                    pendingAuthRetry.serviceTier = nextTier
+                    session.codexPendingAuthRetryTurn = pendingAuthRetry
+                    sessionChanged = true
+                }
+            }
+            guard sessionChanged else { continue }
             session.isDirty = true
             scheduleSave(for: session.tabID)
-            activeSelectionChanged = activeSelectionChanged || session === activeSession
         }
 
         if activeSelectionChanged, let activeSession {
@@ -2456,6 +2498,20 @@ final class AgentModeViewModel: ObservableObject {
         )
     }
 
+    private static func normalizedPendingCodexServiceTier(
+        model: String?,
+        reasoningEffort: String?,
+        serviceTier: String?,
+        defaults: UserDefaults
+    ) -> String? {
+        CodexExperimentalUnsupportedTierPreferences.executionServiceTier(
+            model: model,
+            reasoningEffort: reasoningEffort,
+            serviceTier: serviceTier,
+            defaults: defaults
+        )
+    }
+
     #if DEBUG
         static func test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
             _ rawModel: String,
@@ -2465,6 +2521,20 @@ final class AgentModeViewModel: ObservableObject {
             normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 rawModel,
                 records: records,
+                defaults: defaults
+            )
+        }
+
+        static func test_normalizedPendingCodexServiceTier(
+            model: String?,
+            reasoningEffort: String?,
+            serviceTier: String?,
+            defaults: UserDefaults
+        ) -> String? {
+            normalizedPendingCodexServiceTier(
+                model: model,
+                reasoningEffort: reasoningEffort,
+                serviceTier: serviceTier,
                 defaults: defaults
             )
         }

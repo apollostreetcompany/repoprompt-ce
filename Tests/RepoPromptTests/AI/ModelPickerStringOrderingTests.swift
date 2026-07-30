@@ -833,6 +833,14 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             ),
             "codex-auto-review"
         )
+        XCTAssertNil(
+            AgentModeViewModel.test_normalizedPendingCodexServiceTier(
+                model: "codex-auto-review",
+                reasoningEffort: nil,
+                serviceTier: "ultrafast",
+                defaults: defaults
+            )
+        )
         XCTAssertEqual(
             CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
                 from: "gpt-5.6-sol-ultrafast",
@@ -864,6 +872,15 @@ final class ModelPickerStringOrderingTests: XCTestCase {
                 defaults: defaults
             ),
             "codex-auto-review-ultrafast"
+        )
+        XCTAssertEqual(
+            AgentModeViewModel.test_normalizedPendingCodexServiceTier(
+                model: "codex-auto-review",
+                reasoningEffort: nil,
+                serviceTier: "ultrafast",
+                defaults: defaults
+            ),
+            "ultrafast"
         )
     }
 
