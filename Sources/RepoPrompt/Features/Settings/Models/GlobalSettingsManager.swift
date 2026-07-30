@@ -697,7 +697,8 @@ class GlobalSettingsStore: ObservableObject {
             guard let raw else { return nil }
             return CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
                 raw,
-                records: records
+                records: records,
+                defaults: defaults
             )
         }
 
@@ -712,7 +713,8 @@ class GlobalSettingsStore: ObservableObject {
             models[AgentProviderKind.codexExec.rawValue] =
                 CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
                     raw,
-                    records: records
+                    records: records,
+                    defaults: defaults
                 )
             return models
         }
@@ -721,7 +723,8 @@ class GlobalSettingsStore: ObservableObject {
             overrides?.mapValues {
                 CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
                     $0,
-                    records: records
+                    records: records,
+                    defaults: defaults
                 )
             }
         }
@@ -774,7 +777,8 @@ class GlobalSettingsStore: ObservableObject {
         let legacyNext = legacyRaw.map {
             CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedSelection(
                 $0,
-                records: records
+                records: records,
+                defaults: defaults
             )
         }
         let legacyChanged = legacyNext != legacyRaw

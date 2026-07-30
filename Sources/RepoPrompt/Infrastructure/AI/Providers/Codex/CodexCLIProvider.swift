@@ -848,7 +848,10 @@ final class CodexCLIProvider: AIProvider {
         fallbackReasoningEffort: String?,
         serviceTier: String? = nil
     ) -> (model: String?, reasoningEffort: String?, serviceTier: String?) {
-        let specifier = CodexModelSpecifier(raw: requestedModelIdentifier)
+        let executionModel = requestedModelIdentifier.map {
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
+        }
+        let specifier = CodexModelSpecifier(raw: executionModel)
         return (
             model: specifier.appServerModelParam,
             reasoningEffort: specifier.appServerEffortParam ?? fallbackReasoningEffort,

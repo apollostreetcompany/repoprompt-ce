@@ -272,6 +272,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
 
     @discardableResult
     func setCodexExperimentalUnsupportedTiersEnabled(_ enabled: Bool) -> Bool {
+        var disabledRecords: [CodexDynamicModelRecord]?
         if !enabled {
             let records = CodexDynamicModelStore.load(defaults: defaults)
             guard settingsManager.globalSettingsStore
@@ -281,6 +282,7 @@ final class AgentModelsSettingsViewModel: ObservableObject {
             else {
                 return false
             }
+            disabledRecords = records
         }
 
         let didSet = CodexExperimentalUnsupportedTierPreferences
@@ -290,7 +292,11 @@ final class AgentModelsSettingsViewModel: ObservableObject {
         )
         guard didSet else { return false }
 
-        notificationCenter.post(name: .codexExperimentalUnsupportedTiersDidChange, object: nil)
+        notificationCenter.post(
+            name: .codexExperimentalUnsupportedTiersDidChange,
+            object: nil,
+            userInfo: disabledRecords.map { ["records": $0] }
+        )
         Task { [weak self] in
             await self?.apiSettingsVM.updateAvailableModels()
         }

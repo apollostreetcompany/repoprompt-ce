@@ -548,7 +548,8 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertEqual(
             CodexProviderHelpers.codexFallbackModelIfNeeded(
                 attemptedModel: "gpt-5.3-codex-high",
-                errorDetail: missingModel
+                errorDetail: missingModel,
+                defaults: defaults
             ),
             "gpt-5.2-codex-high",
             "The existing non-tiered compatibility fallback must remain unchanged"
@@ -556,9 +557,19 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertNil(
             CodexProviderHelpers.codexFallbackModelIfNeeded(
                 attemptedModel: forcedFallbackEnabled.id,
-                errorDetail: missingModel
+                errorDetail: missingModel,
+                defaults: defaults
             ),
             "Forced service-tier selections must surface rejection without fallback"
+        )
+        XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: "gpt-5.3-codex-fast-high",
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "Established non-forced tier compatibility fallback must remain unchanged"
         )
 
         let specifier = CodexModelSpecifier(raw: forced.id)
@@ -653,6 +664,23 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertTrue(reloadedState.hasAcknowledgedPublicBeta)
         XCTAssertFalse(reloadedState.showsExperimentalUnsupportedTiers)
         XCTAssertFalse(reloadedState.isEnabled)
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+                forcedFallbackEnabled.id,
+                records: [],
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Durable forced provenance must survive a missing catalog record"
+        )
+        XCTAssertEqual(
+            CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                forcedFallbackEnabled.id,
+                defaults: defaults
+            ),
+            "gpt-5.3-codex-high",
+            "Disabled forced selections must be non-executable at the wire boundary"
+        )
     }
 
     func testBestPracticeRecommendationsDoNotDefaultToMaxOrUltra() {

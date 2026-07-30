@@ -1881,8 +1881,11 @@ final class CodexAgentModeCoordinator: AgentModeRunInteractionStateObserving {
     func effectiveCodexSelection(
         for session: AgentModeViewModel.TabSession
     ) -> (model: String?, reasoningEffort: String?, serviceTier: String?) {
-        let parsed = CodexModelSpecifier(raw: session.selectedModelRaw)
-        let normalizedModel = Self.normalizedCodexSelectionModelRaw(from: session.selectedModelRaw)
+        let executionModelRaw = CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+            session.selectedModelRaw
+        )
+        let parsed = CodexModelSpecifier(raw: executionModelRaw)
+        let normalizedModel = Self.normalizedCodexSelectionModelRaw(from: executionModelRaw)
         let normalizedSpecifier = CodexModelSpecifier(raw: normalizedModel)
         let options = reasoningEffortOptions(forModelRaw: normalizedModel, agentKind: .codexExec)
         let defaultEffort = defaultReasoningEffort(forModelRaw: normalizedModel, agentKind: .codexExec)
