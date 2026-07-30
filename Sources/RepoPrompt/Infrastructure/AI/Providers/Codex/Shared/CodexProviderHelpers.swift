@@ -199,13 +199,15 @@ enum CodexProviderHelpers {
     /// Maps reasoning tiers from gpt-5.3-codex-* to gpt-5.2-codex-* for a single retry.
     static func codexFallbackModelIfNeeded(
         attemptedModel: String?,
+        attemptedExecutionModel: String? = nil,
         errorDetail: String,
         defaults: UserDefaults = .standard
     ) -> String? {
         guard let attemptedModel, attemptedModel != "default" else { return nil }
-        guard attemptedModel.hasPrefix("gpt-5.3-codex") else { return nil }
+        let fallbackClassificationModel = attemptedExecutionModel ?? attemptedModel
+        guard fallbackClassificationModel.hasPrefix("gpt-5.3-codex") else { return nil }
         guard !CodexExperimentalUnsupportedTierPreferences.isKnownForcedOverride(
-            attemptedModel,
+            fallbackClassificationModel,
             defaults: defaults
         ) else {
             return nil
@@ -218,20 +220,20 @@ enum CodexProviderHelpers {
         guard indicatesMissingModel else { return nil }
 
         // Ensure this is the expected gpt-5.3-codex mismatch and not an unrelated model error.
-        guard lowerDetail.contains("gpt-5.3-codex") || attemptedModel.contains("gpt-5.3-codex") else {
+        guard lowerDetail.contains("gpt-5.3-codex") || fallbackClassificationModel.contains("gpt-5.3-codex") else {
             return nil
         }
 
-        if attemptedModel.hasSuffix("-xhigh") {
+        if fallbackClassificationModel.hasSuffix("-xhigh") {
             return "gpt-5.2-codex-xhigh"
         }
-        if attemptedModel.hasSuffix("-high") {
+        if fallbackClassificationModel.hasSuffix("-high") {
             return "gpt-5.2-codex-high"
         }
-        if attemptedModel.hasSuffix("-medium") {
+        if fallbackClassificationModel.hasSuffix("-medium") {
             return "gpt-5.2-codex-medium"
         }
-        if attemptedModel.hasSuffix("-low") {
+        if fallbackClassificationModel.hasSuffix("-low") {
             return "gpt-5.2-codex-low"
         }
 

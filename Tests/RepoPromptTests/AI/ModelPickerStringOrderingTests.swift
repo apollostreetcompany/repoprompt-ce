@@ -727,6 +727,19 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "Disabled forced selections must be non-executable at the wire boundary"
         )
         XCTAssertEqual(
+            CodexProviderHelpers.codexFallbackModelIfNeeded(
+                attemptedModel: forcedFallbackEnabled.id,
+                attemptedExecutionModel: CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
+                    forcedFallbackEnabled.id,
+                    defaults: defaults
+                ),
+                errorDetail: missingModel,
+                defaults: defaults
+            ),
+            "gpt-5.2-codex-high",
+            "A disabled forced selection dispatched without its tier must retain the established base-model fallback"
+        )
+        XCTAssertEqual(
             CodexExperimentalUnsupportedTierPreferences.executionModelRaw(
                 "gpt-5.3-codex-ultrafast",
                 defaults: defaults
@@ -812,6 +825,14 @@ final class ModelPickerStringOrderingTests: XCTestCase {
             "codex-auto-review"
         )
         XCTAssertEqual(
+            AgentModeViewModel.test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                "codex-auto-review-ultrafast",
+                records: records,
+                defaults: defaults
+            ),
+            "codex-auto-review"
+        )
+        XCTAssertEqual(
             CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
                 from: "gpt-5.6-sol-ultrafast",
                 records: records,
@@ -830,6 +851,14 @@ final class ModelPickerStringOrderingTests: XCTestCase {
         XCTAssertEqual(
             CodexAgentModeCoordinator.test_normalizedRestoredCodexSelectionModelRaw(
                 from: "codex-auto-review-ultrafast",
+                records: records,
+                defaults: defaults
+            ),
+            "codex-auto-review-ultrafast"
+        )
+        XCTAssertEqual(
+            AgentModeViewModel.test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                "codex-auto-review-ultrafast",
                 records: records,
                 defaults: defaults
             ),

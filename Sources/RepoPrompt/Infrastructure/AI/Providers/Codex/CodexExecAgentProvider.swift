@@ -191,6 +191,9 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                     while attemptNumber < maxAttempts {
                         attemptNumber += 1
                         let selectedModelString = attemptModelString
+                        let executionModelString = selectedModelString.map {
+                            CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
+                        }
                         var shouldRetryBrokenServer = false
                         var shouldRetryModelFallback = false
                         codexItemInvocationIDs = [:]
@@ -414,6 +417,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
                                         let stderrString = String(data: stderrTail, encoding: .utf8) ?? ""
                                         let retryAction = self.retryActionForProcessFailure(
                                             attemptedModel: selectedModelString,
+                                            attemptedExecutionModel: executionModelString,
                                             stdoutMessage: stdoutMessage,
                                             stderrString: stderrString,
                                             didRetryModelFallback: didRetryModelFallback,
@@ -537,6 +541,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
 
     private func retryActionForProcessFailure(
         attemptedModel: String?,
+        attemptedExecutionModel: String?,
         stdoutMessage: String?,
         stderrString: String,
         didRetryModelFallback: Bool,
@@ -547,6 +552,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
             if !didRetryModelFallback,
                let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                    attemptedModel: attemptedModel,
+                   attemptedExecutionModel: attemptedExecutionModel,
                    errorDetail: stdoutMessage
                )
             {
@@ -559,6 +565,7 @@ final class CodexExecAgentProvider: HeadlessAgentProvider {
         if !didRetryModelFallback,
            let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                attemptedModel: attemptedModel,
+               attemptedExecutionModel: attemptedExecutionModel,
                errorDetail: stderrString
            )
         {

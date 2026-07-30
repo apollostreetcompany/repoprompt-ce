@@ -1563,6 +1563,11 @@ final class AgentModeViewModel: ObservableObject {
 
         // Restore last-used agent and model so new sessions default to the user's previous choice.
         restoreLastUsedAgentSelectionIfNeeded()
+        if !CodexExperimentalUnsupportedTierPreferences.state().isEnabled {
+            normalizeDisabledCodexExperimentalUnsupportedTierSelections(
+                records: CodexDynamicModelStore.load()
+            )
+        }
 
         setupObservers()
         updateDynamicModelPolling(startCursorPolling: false)
@@ -2386,9 +2391,10 @@ final class AgentModeViewModel: ObservableObject {
             forKey: Self.lastUsedModelsByAgentKey
         ) as? [String: String] ?? [:]
         if let raw = lastUsed[codexRaw] {
-            let next = CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+            let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 raw,
-                records: records
+                records: records,
+                defaults: .standard
             )
             if next != raw {
                 lastUsed[codexRaw] = next
@@ -2398,9 +2404,10 @@ final class AgentModeViewModel: ObservableObject {
 
         var activeSelectionChanged = false
         for session in sessions.values where session.selectedAgent == .codexExec {
-            let next = CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+            let next = Self.normalizedDisabledCodexExperimentalUnsupportedTierModel(
                 session.selectedModelRaw,
-                records: records
+                records: records,
+                defaults: .standard
             )
             guard next != session.selectedModelRaw else { continue }
             session.selectedModelRaw = next
@@ -2416,6 +2423,35 @@ final class AgentModeViewModel: ObservableObject {
             syncAllActiveUIState()
         }
     }
+
+    private static func normalizedDisabledCodexExperimentalUnsupportedTierModel(
+        _ rawModel: String,
+        records: [CodexDynamicModelRecord],
+        defaults: UserDefaults
+    ) -> String {
+        guard !CodexExperimentalUnsupportedTierPreferences.state(defaults: defaults).isEnabled else {
+            return rawModel
+        }
+        return CodexExperimentalUnsupportedTierPreferences.resettingUnsupportedModel(
+            rawModel,
+            records: records,
+            defaults: defaults
+        )
+    }
+
+    #if DEBUG
+        static func test_normalizedDisabledCodexExperimentalUnsupportedTierModel(
+            _ rawModel: String,
+            records: [CodexDynamicModelRecord],
+            defaults: UserDefaults
+        ) -> String {
+            normalizedDisabledCodexExperimentalUnsupportedTierModel(
+                rawModel,
+                records: records,
+                defaults: defaults
+            )
+        }
+    #endif
 
     private func installPromptManagerCascadeResolvers(_ promptManager: PromptViewModel) {
         promptManager.composeTabAutoStashEligibilityProvider = { [weak self] tabID in

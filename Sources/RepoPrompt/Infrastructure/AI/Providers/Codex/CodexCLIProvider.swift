@@ -260,6 +260,9 @@ final class CodexCLIProvider: AIProvider {
             try Task.checkCancellation()
             attempt += 1
             let brokenServers = await CodexBrokenServersCache.shared.getAll()
+            let executionModelIdentifier = activeModelIdentifier.map {
+                CodexExperimentalUnsupportedTierPreferences.executionModelRaw($0)
+            }
 
             do {
                 try await withActiveRequestAppServerClient(id: requestID) { appServerClient in
@@ -316,6 +319,7 @@ final class CodexCLIProvider: AIProvider {
                     if !didRetryModelFallback,
                        let fallbackModel = CodexProviderHelpers.codexFallbackModelIfNeeded(
                            attemptedModel: activeModelIdentifier,
+                           attemptedExecutionModel: executionModelIdentifier,
                            errorDetail: detail
                        )
                     {
